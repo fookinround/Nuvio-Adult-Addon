@@ -1,5 +1,6 @@
 import { RealDebridClient } from '../debrid/realdebrid';
 import { TorBoxClient } from '../debrid/torbox';
+import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { searchProwlarr } from '../indexers/prowlarr';
 import {
@@ -16,7 +17,7 @@ import { withEdgeCache } from '../utils/cache';
 import { signPayload } from '../utils/crypto';
 
 export interface ResolveTokenPayload {
-  protocol: 'usenet' | 'torrent' | 'rd';
+  protocol: 'usenet' | 'torrent' | 'rd' | 'easynews';
   url?: string;
   magnet?: string;
   title: string;
@@ -58,7 +59,11 @@ export async function handleStream(
     });
   }
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v3:search:${id}`, 300, async () => {
+  const useEasynews = Boolean(
+    config.enableEasynews && config.easynewsUsername && config.easynewsPassword
+  );
+
+  const allResults = await withEdgeCache<IndexerResult[]>(`v4:search:${id}`, 300, async () => {
     const collected: IndexerResult[] = [];
 
     for (let i = 0; i < queries.length; i++) {
@@ -66,6 +71,17 @@ export async function handleStream(
       const tasks: Array<Promise<IndexerResult[]>> = newznabIndexers.map((idx) =>
         searchNewznab(idx, q, mediaItem)
       );
+
+      if (useEasynews) {
+        tasks.push(
+          searchEasynews({
+            username: config.easynewsUsername,
+            password: config.easynewsPassword,
+            query: q,
+            mediaItem,
+          })
+        );
+      }
 
       if (config.enableTorrents) {
         tasks.push(searchApibay(q, mediaItem));
@@ -144,6 +160,31 @@ export async function handleStream(
     ]
       .filter(Boolean)
       .join('  •  ');
+
+    // Easynews instant Usenet stream
+    if (candidate.protocol === 'easynews' && candidate.downloadUrl) {
+      const enPayload: ResolveTokenPayload = {
+        protocol: 'easynews',
+        url: candidate.downloadUrl,
+        title: candidate.title,
+        exp,
+      };
+      const enToken = await signPayload(enPayload, config.signingSecret);
+      const enResolveUrl = `${origin}${prefix}/resolve/easynews/${enToken}`;
+
+      streams.push({
+        name: `⚡ Easynews\n${candidate.resolution}`,
+        description: `${candidate.title}\n${metaLine}`,
+        url: enResolveUrl,
+        behaviorHints: {
+          notWebReady: false,
+          bingeGroup: `nuvio-adult-easynews-${candidate.resolution}`,
+          filename: candidate.title,
+          videoSize: candidate.sizeBytes || undefined,
+        },
+      });
+      continue;
+    }
 
     // TorBox stream (Usenet or Torrent)
     if (torbox.isConfigured || candidate.protocol === 'usenet') {

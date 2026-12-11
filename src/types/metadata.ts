@@ -41,7 +41,7 @@ export interface NormalizedMediaItem {
   trailer?: string;
 }
 
-export type IndexerProtocol = 'usenet' | 'torrent';
+export type IndexerProtocol = 'usenet' | 'torrent' | 'easynews';
 
 export interface IndexerResult {
   title: string;

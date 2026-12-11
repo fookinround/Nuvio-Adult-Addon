@@ -46,6 +46,7 @@ app.get('/health', (c) => {
       tmdb: Boolean(cfg.tmdbApiKey),
       torbox: Boolean(cfg.torboxApiKey),
       realdebrid: Boolean(cfg.realDebridApiKey),
+      easynews: Boolean(cfg.easynewsUsername && cfg.easynewsPassword),
       nzbfinder: Boolean(cfg.nzbfinderUrl && cfg.nzbfinderApiKey),
       treasuremaps: Boolean(cfg.treasuremapsUrl && cfg.treasuremapsApiKey),
       prowlarr: Boolean(cfg.prowlarrUrl && cfg.prowlarrApiKey),

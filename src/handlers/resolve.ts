@@ -1,5 +1,6 @@
 import { pickRdVideoFile, RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, pickMainVideoFile, TorBoxClient } from '../debrid/torbox';
+import { resolveEasynewsDirectUrl } from '../indexers/easynews';
 import type { ResolvedConfig } from '../types/config';
 import { verifyPayload } from '../utils/crypto';
 import type { ResolveTokenPayload } from './stream';
@@ -26,7 +27,12 @@ export async function handleResolve(opts: {
 }): Promise<ResolveResult> {
   const { config, protocol, token, requestUrl } = opts;
 
-  if (protocol !== 'usenet' && protocol !== 'torrent' && protocol !== 'rd') {
+  if (
+    protocol !== 'usenet' &&
+    protocol !== 'torrent' &&
+    protocol !== 'rd' &&
+    protocol !== 'easynews'
+  ) {
     return { status: 400, message: 'Unsupported protocol' };
   }
 
@@ -38,6 +44,20 @@ export async function handleResolve(opts: {
   const now = Math.floor(Date.now() / 1000);
   if (payload.exp && payload.exp < now) {
     return { status: 410, message: 'Stream link expired — please refresh streams' };
+  }
+
+  // Easynews instant HTTPS redirect
+  if (protocol === 'easynews') {
+    if (!config.easynewsUsername || !config.easynewsPassword) {
+      return { status: 503, message: 'Easynews credentials are not configured' };
+    }
+    if (!payload.url) return { status: 400, message: 'Missing Easynews URL' };
+    const directUrl = await resolveEasynewsDirectUrl(
+      payload.url,
+      config.easynewsUsername,
+      config.easynewsPassword
+    );
+    return { status: 302, redirectUrl: directUrl };
   }
 
   const maxPolls = opts.maxPolls ?? 6;

@@ -20,6 +20,8 @@ export interface Env {
   NZBFINDER_API_KEY?: string;
   TREASUREMAPS_API_KEY?: string;
   PROWLARR_API_KEY?: string;
+  EASYNEWS_USERNAME?: string;
+  EASYNEWS_PASSWORD?: string;
 }
 
 export type CatalogKey = 'favorites' | 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';
@@ -34,6 +36,7 @@ export interface UserConfig {
   cachedOnly: boolean;
   enableTorrents: boolean;
   enableRealDebrid: boolean;
+  enableEasynews: boolean;
   enableProwlarr: boolean;
   enableStashFallback: boolean;
   maxSizeGb?: number;
@@ -44,6 +47,8 @@ export interface UserConfig {
   tmdbApiKey?: string;
   torboxApiKey?: string;
   realDebridApiKey?: string;
+  easynewsUsername?: string;
+  easynewsPassword?: string;
   nzbfinderUrl?: string;
   nzbfinderApiKey?: string;
   treasuremapsUrl?: string;
@@ -63,6 +68,8 @@ export interface ResolvedConfig {
   torboxApiKey: string;
   realDebridBaseUrl: string;
   realDebridApiKey: string;
+  easynewsUsername: string;
+  easynewsPassword: string;
   nzbfinderUrl: string;
   nzbfinderApiKey: string;
   treasuremapsUrl: string;
@@ -76,6 +83,7 @@ export interface ResolvedConfig {
   cachedOnly: boolean;
   enableTorrents: boolean;
   enableRealDebrid: boolean;
+  enableEasynews: boolean;
   enableProwlarr: boolean;
   enableStashFallback: boolean;
   maxSizeGb?: number;

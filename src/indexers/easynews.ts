@@ -1,0 +1,170 @@
+import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
+import { parseReleaseInfo, scoreCandidate } from './queryBuilder';
+
+interface EasynewsItemRaw {
+  '0'?: string; // hash
+  '4'?: string; // formatted size
+  '10'?: string; // filename
+  '11'?: string; // ext (.mp4, .mkv)
+  '14'?: string; // runtime
+  rawSize?: number;
+  fullres?: string;
+  sig?: string;
+  passwd?: boolean;
+  virus?: boolean;
+  type?: string;
+}
+
+interface EasynewsSearchResponse {
+  downURL?: string;
+  dlFarm?: string;
+  dlPort?: number | string;
+  data?: EasynewsItemRaw[];
+}
+
+export function buildBasicAuthHeader(username: string, password: string): string {
+  const raw = `${username.trim()}:${password.trim()}`;
+  const bytes = new TextEncoder().encode(raw);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return `Basic ${btoa(bin)}`;
+}
+
+function resolutionFromEasynews(fullres?: string, title?: string): IndexerResult['resolution'] {
+  if (fullres) {
+    const match = fullres.match(/(\d+)\s*x\s*(\d+)/i);
+    if (match) {
+      const h = Number.parseInt(match[2], 10);
+      if (h >= 1800) return '2160p';
+      if (h >= 1000) return '1080p';
+      if (h >= 680) return '720p';
+    }
+  }
+  return parseReleaseInfo(title || '').resolution;
+}
+
+function normalizeEasynewsQuery(query: string): string {
+  return query
+    .replace(/[.:_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function searchEasynews(opts: {
+  username: string;
+  password: string;
+  query: string;
+  mediaItem: NormalizedMediaItem;
+}): Promise<IndexerResult[]> {
+  if (!opts.username || !opts.password) return [];
+  const cleanQ = normalizeEasynewsQuery(opts.query);
+  if (cleanQ.length < 3) return [];
+
+  const url = new URL('https://members.easynews.com/2.0/search/solr-search/');
+  url.searchParams.set('fly', '2');
+  url.searchParams.set('gps', cleanQ);
+  url.searchParams.set('fex', 'mp4,mkv,mov,avi,webm');
+  url.searchParams.set('st', 'adv');
+  url.searchParams.set('sb', '1');
+  url.searchParams.set('s1', 'dsize');
+  url.searchParams.set('s1d', '-');
+  url.searchParams.set('pby', '30');
+  url.searchParams.set('pno', '1');
+  url.searchParams.set('safeO', '0'); // Disable safe search for adult scenes
+  url.searchParams.set('u', '1');
+  url.searchParams.set('vv', '1');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const res = await fetch(url.toString(), {
+      headers: {
+        Authorization: buildBasicAuthHeader(opts.username, opts.password),
+        Accept: 'application/json',
+        'User-Agent': 'NuvioAdultAddon/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+
+    const json = (await res.json()) as EasynewsSearchResponse;
+    if (!json.downURL || !Array.isArray(json.data)) return [];
+
+    const dlFarm = json.dlFarm || 'auto';
+    const dlPort = json.dlPort || 443;
+    const results: IndexerResult[] = [];
+
+    for (const item of json.data) {
+      if (item.passwd || item.virus) continue;
+      const hash = item['0'];
+      const filename = item['10']?.trim();
+      const ext = item['11'] || '.mp4';
+      const sig = item.sig;
+      if (!hash || !filename || !sig) continue;
+
+      const info = parseReleaseInfo(filename);
+      if (info.isJunk) continue;
+
+      const matchScore = scoreCandidate(filename, opts.mediaItem);
+      if (matchScore < 40) continue;
+
+      const sizeBytes = typeof item.rawSize === 'number' ? item.rawSize : 0;
+      const resolution = resolutionFromEasynews(item.fullres, filename);
+      const encodedName = encodeURIComponent(`${filename}${ext}`);
+      const downloadUrl = `${json.downURL}/${dlFarm}/${dlPort}/${hash}${ext}/${encodedName}?sig=${encodeURIComponent(sig)}`;
+
+      results.push({
+        title: filename,
+        protocol: 'easynews',
+        indexer: 'Easynews',
+        downloadUrl,
+        sizeBytes,
+        resolution,
+        codec: info.codec,
+        matchScore,
+        cached: true, // Easynews streams directly over HTTPS without pre-downloading
+        cacheHash: hash,
+      });
+    }
+
+    return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves an Easynews download URL into a pre-authenticated direct CDN URL (via Easynews's 302 redirect)
+ * so Nuvio/Stremio players can stream immediately without needing Basic Auth headers.
+ */
+export async function resolveEasynewsDirectUrl(
+  downloadUrl: string,
+  username: string,
+  password: string
+): Promise<string> {
+  try {
+    const res = await fetch(downloadUrl, {
+      method: 'HEAD',
+      headers: {
+        Authorization: buildBasicAuthHeader(username, password),
+        'User-Agent': 'NuvioAdultAddon/1.0',
+      },
+      redirect: 'manual',
+    });
+    const loc = res.headers.get('location');
+    if (loc && (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307)) {
+      return loc;
+    }
+  } catch {
+    // Fall back to authenticated URL below
+  }
+
+  // Fallback: embed Basic Auth credentials in URL if Easynews did not issue a signed CDN redirect
+  const parsed = new URL(downloadUrl);
+  parsed.username = username.trim();
+  parsed.password = password.trim();
+  return parsed.toString();
+}
