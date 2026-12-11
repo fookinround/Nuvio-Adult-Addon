@@ -98,6 +98,29 @@ const SCENE_FIELDS = `
   tags { name }
 `;
 
+const CURATED_STRAIGHT_STUDIOS = [
+  'Vixen',
+  'Blacked',
+  'Blacked Raw',
+  'Tushy',
+  'Deeper',
+  'Slayed',
+  'Brazzers',
+  'Naughty America',
+  'Reality Kings',
+  'Bang Bros',
+  'Evil Angel',
+  'Jules Jordan',
+  'Digital Playground',
+  'Twistys',
+  'Mofos',
+  'TeamSkeet',
+  'Nubile Films',
+  'Pure Taboo',
+  'Wicked',
+  'Sweet Sinner',
+];
+
 export class StashDbClient {
   constructor(
     private readonly endpoint: string,
@@ -137,11 +160,12 @@ export class StashDbClient {
     q?: string;
     studioId?: string;
     performerId?: string;
+    sort?: 'TRENDING' | 'POPULARITY' | 'DATE';
   } = {}): Promise<NormalizedMediaItem[]> {
     const input: Record<string, unknown> = {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
-      sort: 'DATE',
+      per_page: opts.perPage ?? 40,
+      sort: opts.sort ?? 'TRENDING',
       direction: 'DESC',
     };
     if (opts.q) input.text = opts.q;
@@ -169,12 +193,20 @@ export class StashDbClient {
     }
   }
 
-  async listPerformers(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedPerformer[]> {
+  async listPerformers(opts: {
+    page?: number;
+    perPage?: number;
+    q?: string;
+    femaleOnly?: boolean;
+  } = {}): Promise<NormalizedPerformer[]> {
     const input: Record<string, unknown> = {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: opts.perPage ?? 30,
+      sort: 'POPULARITY',
+      direction: 'DESC',
     };
     if (opts.q) input.name = opts.q;
+    if (opts.femaleOnly) input.gender = 'FEMALE';
 
     const data = await this.gql<{ queryPerformers: { performers: StashPerformerRaw[] } }>(
       `query QueryPerformers($input: PerformerQueryInput!) {
@@ -219,6 +251,33 @@ export class StashDbClient {
     return (data.queryStudios?.studios || [])
       .map(normalizeStashStudio)
       .filter((s): s is NormalizedSite => Boolean(s));
+  }
+
+  /**
+   * Resolves popular mainstream straight studios with logos for the Studios browse shelf.
+   */
+  async listPopularStudios(): Promise<NormalizedSite[]> {
+    const lookups = await Promise.all(
+      CURATED_STRAIGHT_STUDIOS.map(async (studioName) => {
+        try {
+          const matches = await this.listStudios({ q: studioName, perPage: 5 });
+          return (
+            matches.find((m) => m.name.toLowerCase() === studioName.toLowerCase()) || matches[0]
+          );
+        } catch {
+          return undefined;
+        }
+      })
+    );
+    const seen = new Set<string>();
+    const results: NormalizedSite[] = [];
+    for (const s of lookups) {
+      if (s && !seen.has(s.id)) {
+        seen.add(s.id);
+        results.push(s);
+      }
+    }
+    return results;
   }
 
   async getStudio(id: string): Promise<NormalizedSite | null> {

@@ -6,6 +6,8 @@ export const ALL_CATALOGS: CatalogKey[] = ['scenes', 'studios', 'performers', 'm
 const userConfigSchema = z.object({
   accessToken: z.string().optional(),
   catalogs: z.array(z.enum(['scenes', 'studios', 'performers', 'movies', 'jav'])).optional(),
+  contentFilter: z.enum(['straight', 'all']).optional(),
+  sceneSort: z.enum(['trending', 'popularity', 'date']).optional(),
   cachedOnly: z.boolean().optional(),
   enableTorrents: z.boolean().optional(),
   enableRealDebrid: z.boolean().optional(),
@@ -107,6 +109,8 @@ export function resolveConfig(env: Env, userConfig: Partial<UserConfig>): Resolv
     prowlarrApiKey: (userConfig.prowlarrApiKey || env.PROWLARR_API_KEY || '').trim(),
     signingSecret,
     catalogs,
+    contentFilter: userConfig.contentFilter ?? 'straight',
+    sceneSort: userConfig.sceneSort ?? 'trending',
     cachedOnly: userConfig.cachedOnly ?? false,
     enableTorrents: userConfig.enableTorrents ?? true,
     enableRealDebrid: userConfig.enableRealDebrid ?? true,

@@ -7,6 +7,7 @@ import type {
 } from '../types/metadata';
 import type { MetaDetail, MetaLink, MetaPreview, VideoEpisode } from '../types/stremio';
 import { withEdgeCache } from '../utils/cache';
+import { isAllowedMediaItem, isAllowedPerformer, isAllowedStudio } from './filters';
 import { StashDbClient } from './stashdb';
 import { TpdbClient } from './tpdb';
 
@@ -202,77 +203,136 @@ export class MetadataService {
     return this.config.enableStashFallback && this.stash.isConfigured;
   }
 
+  private resolveStashSort(genre?: string): 'TRENDING' | 'POPULARITY' | 'DATE' {
+    const g = genre?.toLowerCase();
+    if (g === 'trending') return 'TRENDING';
+    if (g === 'popular') return 'POPULARITY';
+    if (g === 'latest') return 'DATE';
+    if (this.config.sceneSort === 'popularity') return 'POPULARITY';
+    if (this.config.sceneSort === 'date') return 'DATE';
+    return 'TRENDING';
+  }
+
   async listScenes(opts: { page?: number; q?: string; genre?: string }): Promise<MetaPreview[]> {
-    const cacheKey = `catalog:scenes:${opts.page ?? 1}:${opts.q ?? ''}:${opts.genre ?? ''}`;
+    const filter = this.config.contentFilter;
+    const sort = this.resolveStashSort(opts.genre);
+    const isSortGenre = ['trending', 'popular', 'latest'].includes(opts.genre?.toLowerCase() || '');
+    const studioOrNiche = isSortGenre ? undefined : opts.genre;
+    const cacheKey = `v2:catalog:scenes:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
+
     return withEdgeCache(cacheKey, 900, async () => {
-      const query = [opts.genre, opts.q].filter(Boolean).join(' ').trim() || undefined;
+      const query = [studioOrNiche, opts.q].filter(Boolean).join(' ').trim() || undefined;
       if (this.tpdb.isConfigured) {
         try {
-          const items = await this.tpdb.listScenes({ page: opts.page, q: query });
-          if (items.length > 0) return items.map(mediaItemToMetaPreview);
+          const items = await this.tpdb.listScenes({ page: opts.page, perPage: 40, q: query });
+          const allowed = items.filter((item) => isAllowedMediaItem(item, filter)).slice(0, 25);
+          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {
           // Fall through to StashDB
         }
       }
       if (this.useStashFallback) {
-        const items = await this.stash.listScenes({ page: opts.page, q: query });
-        return items.map(mediaItemToMetaPreview);
+        const items = await this.stash.listScenes({
+          page: opts.page,
+          perPage: 50,
+          q: query,
+          sort,
+        });
+        return items
+          .filter((item) => isAllowedMediaItem(item, filter))
+          .slice(0, 25)
+          .map(mediaItemToMetaPreview);
       }
       return [];
     });
   }
 
   async listMovies(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
-    const cacheKey = `catalog:movies:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const filter = this.config.contentFilter;
+    const cacheKey = `v2:catalog:movies:${filter}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 900, async () => {
       if (!this.tpdb.isConfigured) return [];
-      const items = await this.tpdb.listMovies({ page: opts.page, q: opts.q });
-      return items.map(mediaItemToMetaPreview);
+      const items = await this.tpdb.listMovies({ page: opts.page, perPage: 40, q: opts.q });
+      return items
+        .filter((item) => isAllowedMediaItem(item, filter))
+        .slice(0, 25)
+        .map(mediaItemToMetaPreview);
     });
   }
 
   async listJav(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
-    const cacheKey = `catalog:jav:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const filter = this.config.contentFilter;
+    const cacheKey = `v2:catalog:jav:${filter}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 900, async () => {
       if (!this.tpdb.isConfigured) return [];
-      const items = await this.tpdb.listJav({ page: opts.page, q: opts.q });
-      return items.map(mediaItemToMetaPreview);
+      const items = await this.tpdb.listJav({ page: opts.page, perPage: 40, q: opts.q });
+      return items
+        .filter((item) => isAllowedMediaItem(item, filter))
+        .slice(0, 25)
+        .map(mediaItemToMetaPreview);
     });
   }
 
   async listPerformers(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
-    const cacheKey = `catalog:performers:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const filter = this.config.contentFilter;
+    const femaleOnly = filter === 'straight';
+    const cacheKey = `v2:catalog:performers:${filter}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 1800, async () => {
-      if (this.tpdb.isConfigured) {
+      // StashDB has native POPULARITY + gender=FEMALE sorting, so prefer it for clean straight browsing
+      if (this.useStashFallback) {
         try {
-          const items = await this.tpdb.listPerformers({ page: opts.page, q: opts.q });
-          if (items.length > 0) return items.map(performerToMetaPreview);
+          const items = await this.stash.listPerformers({
+            page: opts.page,
+            perPage: 35,
+            q: opts.q,
+            femaleOnly,
+          });
+          const allowed = items.filter((p) => isAllowedPerformer(p, filter)).slice(0, 25);
+          if (allowed.length > 0) return allowed.map(performerToMetaPreview);
         } catch {
-          // Fall through
+          // Fall through to TPDB
         }
       }
-      if (this.useStashFallback) {
-        const items = await this.stash.listPerformers({ page: opts.page, q: opts.q });
-        return items.map(performerToMetaPreview);
+      if (this.tpdb.isConfigured) {
+        const items = await this.tpdb.listPerformers({ page: opts.page, perPage: 40, q: opts.q });
+        return items
+          .filter((p) => isAllowedPerformer(p, filter))
+          .slice(0, 25)
+          .map(performerToMetaPreview);
       }
       return [];
     });
   }
 
   async listStudios(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
-    const cacheKey = `catalog:studios:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const filter = this.config.contentFilter;
+    const cacheKey = `v2:catalog:studios:${filter}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 1800, async () => {
-      if (this.tpdb.isConfigured) {
+      // For the default Studios shelf (page 1, no search), show curated popular straight studios with logos
+      if (!opts.q && (opts.page ?? 1) === 1 && filter === 'straight' && this.useStashFallback) {
         try {
-          const items = await this.tpdb.listSites({ page: opts.page, q: opts.q });
-          if (items.length > 0) return items.map(siteToMetaPreview);
+          const curated = await this.stash.listPopularStudios();
+          const allowed = curated.filter((s) => isAllowedStudio(s, filter));
+          if (allowed.length > 0) return allowed.map(siteToMetaPreview);
         } catch {
           // Fall through
         }
       }
       if (this.useStashFallback) {
-        const items = await this.stash.listStudios({ page: opts.page, q: opts.q });
-        return items.map(siteToMetaPreview);
+        try {
+          const items = await this.stash.listStudios({ page: opts.page, q: opts.q });
+          const allowed = items.filter((s) => isAllowedStudio(s, filter)).slice(0, 25);
+          if (allowed.length > 0) return allowed.map(siteToMetaPreview);
+        } catch {
+          // Fall through
+        }
+      }
+      if (this.tpdb.isConfigured) {
+        const items = await this.tpdb.listSites({ page: opts.page, q: opts.q });
+        return items
+          .filter((s) => isAllowedStudio(s, filter))
+          .slice(0, 25)
+          .map(siteToMetaPreview);
       }
       return [];
     });
@@ -298,8 +358,9 @@ export class MetadataService {
   async getMetaDetail(addonId: string): Promise<MetaDetail | null> {
     const parsed = parseAddonId(addonId);
     if (!parsed) return null;
+    const filter = this.config.contentFilter;
 
-    return withEdgeCache(`meta:${addonId}`, 1800, async () => {
+    return withEdgeCache(`v2:meta:${filter}:${addonId}`, 1800, async () => {
       if (parsed.kind === 'scene' || parsed.kind === 'movie' || parsed.kind === 'jav') {
         const item = await this.getMediaItem(addonId);
         return item ? mediaItemToMetaDetail(item) : null;
@@ -311,14 +372,16 @@ export class MetadataService {
             this.tpdb.getPerformer(parsed.rawId),
             this.tpdb.listScenes({ performerId: parsed.rawId, perPage: 50 }),
           ]);
-          return performer ? performerToMetaDetail(performer, scenes) : null;
+          const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter));
+          return performer ? performerToMetaDetail(performer, filtered) : null;
         }
         if (parsed.source === 'stash' && this.stash.isConfigured) {
           const [performer, scenes] = await Promise.all([
             this.stash.getPerformer(parsed.rawId),
-            this.stash.listScenes({ performerId: parsed.rawId, perPage: 50 }),
+            this.stash.listScenes({ performerId: parsed.rawId, perPage: 50, sort: 'DATE' }),
           ]);
-          return performer ? performerToMetaDetail(performer, scenes) : null;
+          const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter));
+          return performer ? performerToMetaDetail(performer, filtered) : null;
         }
       }
 
@@ -328,14 +391,16 @@ export class MetadataService {
             this.tpdb.getSite(parsed.rawId),
             this.tpdb.listScenes({ siteId: parsed.rawId, perPage: 50 }),
           ]);
-          return site ? siteToMetaDetail(site, scenes) : null;
+          const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter));
+          return site ? siteToMetaDetail(site, filtered) : null;
         }
         if (parsed.source === 'stash' && this.stash.isConfigured) {
           const [site, scenes] = await Promise.all([
             this.stash.getStudio(parsed.rawId),
-            this.stash.listScenes({ studioId: parsed.rawId, perPage: 50 }),
+            this.stash.listScenes({ studioId: parsed.rawId, perPage: 50, sort: 'DATE' }),
           ]);
-          return site ? siteToMetaDetail(site, scenes) : null;
+          const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter));
+          return site ? siteToMetaDetail(site, filtered) : null;
         }
       }
 

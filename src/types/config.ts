@@ -22,10 +22,14 @@ export interface Env {
 }
 
 export type CatalogKey = 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';
+export type ContentFilter = 'straight' | 'all';
+export type SceneSort = 'trending' | 'popularity' | 'date';
 
 export interface UserConfig {
   accessToken?: string;
   catalogs: CatalogKey[];
+  contentFilter: ContentFilter;
+  sceneSort: SceneSort;
   cachedOnly: boolean;
   enableTorrents: boolean;
   enableRealDebrid: boolean;
@@ -64,6 +68,8 @@ export interface ResolvedConfig {
   prowlarrApiKey: string;
   signingSecret: string;
   catalogs: CatalogKey[];
+  contentFilter: ContentFilter;
+  sceneSort: SceneSort;
   cachedOnly: boolean;
   enableTorrents: boolean;
   enableRealDebrid: boolean;

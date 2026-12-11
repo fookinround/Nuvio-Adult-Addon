@@ -1,14 +1,17 @@
 import type { ResolvedConfig } from '../types/config';
 import type { CatalogDefinition, Manifest } from '../types/stremio';
 
-const POPULAR_STUDIOS = [
-  'Brazzers',
+const SCENE_FILTERS = [
+  'Trending',
+  'Popular',
+  'Latest',
   'Vixen',
   'Blacked',
   'Blacked Raw',
   'Tushy',
   'Deeper',
   'Slayed',
+  'Brazzers',
   'Naughty America',
   'Reality Kings',
   'Bang Bros',
@@ -34,7 +37,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       name: 'Adult Scenes',
       extra: [
         { name: 'search', isRequired: false },
-        { name: 'genre', isRequired: false, options: POPULAR_STUDIOS },
+        { name: 'genre', isRequired: false, options: SCENE_FILTERS },
         { name: 'skip', isRequired: false },
       ],
     });

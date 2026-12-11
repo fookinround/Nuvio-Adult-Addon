@@ -149,6 +149,27 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
     </div>
 
     <div class="card">
+      <h2>Content &amp; Niche Rules</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="contentFilter">Content Filter</label>
+          <select id="contentFilter">
+            <option value="straight" selected>Straight Only (Female Performers, No Male/Trans)</option>
+            <option value="all">All Content (No Filtering)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sceneSort">Default Home Screen Sort</label>
+          <select id="sceneSort">
+            <option value="trending" selected>Trending</option>
+            <option value="popularity">Most Popular</option>
+            <option value="date">Latest Releases</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>Streaming &amp; Quality Preferences</h2>
       <div class="grid">
         <div class="field">
@@ -246,6 +267,8 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
       const catalogs = Array.from(document.querySelectorAll('input[name="cat"]:checked')).map(el => el.value);
       const cfg = {
         catalogs,
+        contentFilter: document.getElementById('contentFilter').value,
+        sceneSort: document.getElementById('sceneSort').value,
         cachedOnly: document.getElementById('cachedOnly').checked,
         enableTorrents: document.getElementById('enableTorrents').checked,
         enableRealDebrid: document.getElementById('enableRealDebrid').checked,
