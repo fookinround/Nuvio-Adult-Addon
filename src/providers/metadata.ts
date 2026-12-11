@@ -1,6 +1,7 @@
 import type { ResolvedConfig } from '../types/config';
 import type {
   MediaKind,
+  MetadataSource,
   NormalizedMediaItem,
   NormalizedPerformer,
   NormalizedSite,
@@ -8,16 +9,18 @@ import type {
 import type { MetaDetail, MetaLink, MetaPreview, VideoEpisode } from '../types/stremio';
 import { withEdgeCache } from '../utils/cache';
 import { isAllowedMediaItem, isAllowedPerformer, isAllowedStudio } from './filters';
+import { decodeNzbMovieId, listIndexerMovies } from './indexerMovies';
 import { StashDbClient } from './stashdb';
+import { TmdbClient } from './tmdb';
 import { TpdbClient } from './tpdb';
 
 export interface ParsedAddonId {
-  source: 'tpdb' | 'stash';
+  source: MetadataSource;
   kind: MediaKind;
   rawId: string;
 }
 
-export function buildAddonId(source: 'tpdb' | 'stash', kind: MediaKind, rawId: string): string {
+export function buildAddonId(source: MetadataSource, kind: MediaKind, rawId: string): string {
   return `${source}:${kind}:${rawId}`;
 }
 
@@ -25,11 +28,11 @@ export function parseAddonId(id: string): ParsedAddonId | null {
   const parts = id.split(':');
   if (parts.length < 3) return null;
   const [source, kind, ...rest] = parts;
-  if (source !== 'tpdb' && source !== 'stash') return null;
+  if (!['tpdb', 'stash', 'tmdb', 'nzb'].includes(source)) return null;
   if (!['scene', 'movie', 'jav', 'performer', 'site'].includes(kind)) return null;
   const rawId = rest.join(':');
   if (!rawId) return null;
-  return { source, kind: kind as MediaKind, rawId };
+  return { source: source as MetadataSource, kind: kind as MediaKind, rawId };
 }
 
 function formatRuntime(seconds?: number): string | undefined {
@@ -193,10 +196,12 @@ export function siteToMetaDetail(s: NormalizedSite, scenes: NormalizedMediaItem[
 export class MetadataService {
   private readonly tpdb: TpdbClient;
   private readonly stash: StashDbClient;
+  private readonly tmdb: TmdbClient;
 
   constructor(private readonly config: ResolvedConfig) {
     this.tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
     this.stash = new StashDbClient(config.stashdbUrl, config.stashdbApiKey);
+    this.tmdb = new TmdbClient(config.tmdbApiKey);
   }
 
   private get useStashFallback(): boolean {
@@ -380,14 +385,37 @@ export class MetadataService {
 
   async listMovies(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const cacheKey = `v2:catalog:movies:${filter}:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const cacheKey = `v3:catalog:movies:${filter}:${this.tmdb.isConfigured ? 'tmdb' : 'nzb'}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 900, async () => {
-      if (!this.tpdb.isConfigured) return [];
-      const items = await this.tpdb.listMovies({ page: opts.page, perPage: 40, q: opts.q });
-      return items
-        .filter((item) => isAllowedMediaItem(item, filter))
-        .slice(0, 25)
-        .map(mediaItemToMetaPreview);
+      // 1. TMDB Adult Movies (rich widescreen backdrops, cast, overview)
+      if (this.tmdb.isConfigured) {
+        try {
+          const items = await this.tmdb.listAdultMovies({ page: opts.page, q: opts.q });
+          const allowed = items.filter((item) => isAllowedMediaItem(item, filter)).slice(0, 25);
+          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
+        } catch {
+          // Fall through to NZBFinder
+        }
+      }
+
+      // 2. Direct NZBFinder Adult Movies (DVD / HD / 4K — guaranteed playable sources!)
+      const nzbMovies = await listIndexerMovies(this.config, { page: opts.page, q: opts.q });
+      const allowedNzb = nzbMovies.filter((item) => isAllowedMediaItem(item, filter)).slice(0, 25);
+      if (allowedNzb.length > 0) return allowedNzb.map(mediaItemToMetaPreview);
+
+      // 3. Optional TPDB fallback
+      if (this.tpdb.isConfigured) {
+        try {
+          const items = await this.tpdb.listMovies({ page: opts.page, perPage: 40, q: opts.q });
+          return items
+            .filter((item) => isAllowedMediaItem(item, filter))
+            .slice(0, 25)
+            .map(mediaItemToMetaPreview);
+        } catch {
+          return [];
+        }
+      }
+      return [];
     });
   }
 
@@ -473,7 +501,14 @@ export class MetadataService {
     const parsed = parseAddonId(addonId);
     if (!parsed) return null;
 
+    if (parsed.source === 'nzb' && parsed.kind === 'movie') {
+      return decodeNzbMovieId(parsed.rawId);
+    }
+
     return withEdgeCache(`item:${addonId}`, 1800, async () => {
+      if (parsed.source === 'tmdb' && parsed.kind === 'movie' && this.tmdb.isConfigured) {
+        return this.tmdb.getMovie(parsed.rawId);
+      }
       if (parsed.source === 'tpdb' && this.tpdb.isConfigured) {
         if (parsed.kind === 'scene') return this.tpdb.getScene(parsed.rawId);
         if (parsed.kind === 'movie') return this.tpdb.getMovie(parsed.rawId);

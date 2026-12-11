@@ -14,6 +14,7 @@ export interface Env {
   SIGNING_SECRET?: string;
   TPDB_API_KEY?: string;
   STASHDB_API_KEY?: string;
+  TMDB_API_KEY?: string;
   TORBOX_API_KEY?: string;
   REALDEBRID_API_KEY?: string;
   NZBFINDER_API_KEY?: string;
@@ -40,6 +41,7 @@ export interface UserConfig {
   // Optional per-URL overrides (when not using Worker secrets)
   tpdbApiKey?: string;
   stashdbApiKey?: string;
+  tmdbApiKey?: string;
   torboxApiKey?: string;
   realDebridApiKey?: string;
   nzbfinderUrl?: string;
@@ -56,6 +58,7 @@ export interface ResolvedConfig {
   tpdbApiKey: string;
   stashdbUrl: string;
   stashdbApiKey: string;
+  tmdbApiKey: string;
   torboxBaseUrl: string;
   torboxApiKey: string;
   realDebridBaseUrl: string;

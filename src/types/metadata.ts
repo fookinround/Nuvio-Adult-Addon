@@ -1,8 +1,10 @@
 export type MediaKind = 'scene' | 'movie' | 'jav' | 'performer' | 'site';
 
+export type MetadataSource = 'tpdb' | 'stash' | 'tmdb' | 'nzb';
+
 export interface NormalizedPerformer {
   id: string;
-  source: 'tpdb' | 'stash';
+  source: MetadataSource;
   name: string;
   image?: string;
   bio?: string;
@@ -14,7 +16,7 @@ export interface NormalizedPerformer {
 
 export interface NormalizedSite {
   id: string;
-  source: 'tpdb' | 'stash';
+  source: MetadataSource;
   name: string;
   logo?: string;
   description?: string;
@@ -24,7 +26,7 @@ export interface NormalizedSite {
 
 export interface NormalizedMediaItem {
   id: string;
-  source: 'tpdb' | 'stash';
+  source: MetadataSource;
   kind: 'scene' | 'movie' | 'jav';
   title: string;
   description?: string;

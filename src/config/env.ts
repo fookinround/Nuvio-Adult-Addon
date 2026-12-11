@@ -17,6 +17,7 @@ const userConfigSchema = z.object({
   minResolution: z.enum(['720p', '1080p', '2160p', 'any']).optional(),
   tpdbApiKey: z.string().optional(),
   stashdbApiKey: z.string().optional(),
+  tmdbApiKey: z.string().optional(),
   torboxApiKey: z.string().optional(),
   realDebridApiKey: z.string().optional(),
   nzbfinderUrl: z.string().url().optional().or(z.literal('')),
@@ -95,6 +96,7 @@ export function resolveConfig(env: Env, userConfig: Partial<UserConfig>): Resolv
     tpdbApiKey: (userConfig.tpdbApiKey || env.TPDB_API_KEY || '').trim(),
     stashdbUrl: (env.STASHDB_URL?.trim() || 'https://stashdb.org/graphql').replace(/\/+$/, ''),
     stashdbApiKey: (userConfig.stashdbApiKey || env.STASHDB_API_KEY || '').trim(),
+    tmdbApiKey: (userConfig.tmdbApiKey || env.TMDB_API_KEY || '').trim(),
     torboxBaseUrl: (env.TORBOX_BASE_URL?.trim() || 'https://api.torbox.app/v1/api').replace(/\/+$/, ''),
     torboxApiKey: (userConfig.torboxApiKey || env.TORBOX_API_KEY || '').trim(),
     realDebridBaseUrl: (

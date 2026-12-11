@@ -43,6 +43,7 @@ app.get('/health', (c) => {
     providers: {
       tpdb: Boolean(cfg.tpdbApiKey),
       stashdb: Boolean(cfg.stashdbApiKey),
+      tmdb: Boolean(cfg.tmdbApiKey),
       torbox: Boolean(cfg.torboxApiKey),
       realdebrid: Boolean(cfg.realDebridApiKey),
       nzbfinder: Boolean(cfg.nzbfinderUrl && cfg.nzbfinderApiKey),
