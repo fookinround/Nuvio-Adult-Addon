@@ -45,6 +45,17 @@ function shortTitleWords(title: string, performer?: string): string {
   return words.slice(0, 4).join(' ');
 }
 
+function isFemale(gender?: string): boolean {
+  if (!gender) return false;
+  const g = gender.trim().toUpperCase();
+  return g === 'FEMALE' || g === 'F' || g === 'WOMAN';
+}
+
+function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
+  const female = item.performers.find((p) => isFemale(p.gender));
+  return (female || item.performers[0])?.name?.trim();
+}
+
 /**
  * Generates up to 4 tiered search queries tailored for real-world adult Usenet & torrent naming:
  * e.g. `AuntJudysXXX.26.12.04.Dee.Williams.XXX.1080p.MP4-WRB`
@@ -67,22 +78,22 @@ export function buildSearchQueries(item: NormalizedMediaItem): string[] {
 
   const rawStudio = item.site?.name?.trim();
   const studioCompact = rawStudio ? compactStudioName(rawStudio) : undefined;
-  const primaryPerformer = item.performers[0]?.name?.trim();
+  const primaryPerformer = pickPrimaryPerformer(item);
   const shortDate = item.date ? item.date.slice(2).replace(/-/g, '.') : undefined; // YY.MM.DD
   const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
-    // Tier 1: Concatenated Studio + Performer (matches `AuntJudysXXX.26.12.04.Dee.Williams` even with date drift)
+    // Tier 1: Concatenated Studio + Female Performer (matches `AuntJudysXXX.26.12.04.Dee.Williams` even with date drift)
     if (studioCompact && primaryPerformer) {
       pushUnique(`${studioCompact} ${primaryPerformer}`);
     }
 
-    // Tier 2: Date + Performer (matches even when network/sub-site name differs)
+    // Tier 2: Date + Female Performer (matches even when network/sub-site name differs)
     if (shortDate && primaryPerformer) {
       pushUnique(`${shortDate} ${primaryPerformer}`);
     }
 
-    // Tier 3: Primary Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
+    // Tier 3: Female Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
     if (primaryPerformer) {
       pushUnique(primaryPerformer);
     }
@@ -180,9 +191,9 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     const studioCompact = compactAlphaNum(item.site.name);
     const studioBase = studioCompact.replace(/(xxx|com|net|tv)$/, '');
     if (studioCompact.length >= 3 && releaseCompact.includes(studioCompact)) {
-      score += 35;
+      score += 30;
     } else if (studioBase.length >= 4 && releaseCompact.includes(studioBase)) {
-      score += 25;
+      score += 20;
     }
   }
 
@@ -197,20 +208,27 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
 
-  // Performer match (up to +30)
-  let performerHits = 0;
+  // Performer match: strongly weight female lead performer(s) over male co-stars
+  let femaleHits = 0;
+  let otherHits = 0;
   for (const performer of item.performers) {
     const pTokens = tokenize(performer.name);
     if (pTokens.length > 0 && pTokens.every((t) => normRelease.includes(t))) {
-      performerHits += 1;
+      if (isFemale(performer.gender) || !performer.gender) {
+        femaleHits += 1;
+      } else {
+        otherHits += 1;
+      }
     }
   }
-  if (performerHits > 0) {
-    score += Math.min(30, performerHits * 20);
+  if (femaleHits > 0) {
+    score += Math.min(35, femaleHits * 25);
+  } else if (otherHits > 0) {
+    score += 5;
   }
 
   // Title token overlap (up to +25, ignoring performer name & stop words)
-  const titleTokens = tokenize(shortTitleWords(item.title, item.performers[0]?.name));
+  const titleTokens = tokenize(shortTitleWords(item.title, pickPrimaryPerformer(item)));
   if (titleTokens.length > 0) {
     const matched = titleTokens.filter((t) => normRelease.includes(t)).length;
     score += Math.round((matched / titleTokens.length) * 25);
