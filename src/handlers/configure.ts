@@ -144,7 +144,7 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
         <label class="check"><input type="checkbox" name="cat" value="scenes" checked /> Adult Scenes (with Studio filter)</label>
         <label class="check"><input type="checkbox" name="cat" value="studios" checked /> Studios &amp; Sites</label>
         <label class="check"><input type="checkbox" name="cat" value="performers" checked /> Performers / Actresses</label>
-        <label class="check"><input type="checkbox" name="cat" value="movies" checked /> Full-Length Movies</label>
+        <label class="check"><input type="checkbox" name="cat" value="movies" /> Full-Length Movies (Optional)</label>
         <label class="check"><input type="checkbox" name="cat" value="jav" /> JAV (Optional)</label>
       </div>
     </div>

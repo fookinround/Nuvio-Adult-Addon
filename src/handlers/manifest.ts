@@ -179,7 +179,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.2.2',
+    version: '1.2.3',
     name: config.addonName,
     description:
       'Adults-only Nuvio & Stremio addon with StashDB Favorites sync, TMDB/NZBFinder Adult Movies, Studio/Performer catalogs, and TorBox/Real-Debrid streaming.',

@@ -52,7 +52,6 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'stash-tags',
       'tpdb-studios',
       'tpdb-performers',
-      'tpdb-movies',
     ]);
   });
 

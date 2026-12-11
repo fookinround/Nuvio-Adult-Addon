@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { CatalogKey, Env, ResolvedConfig, UserConfig } from '../types/config';
 
-export const ALL_CATALOGS: CatalogKey[] = ['favorites', 'scenes', 'studios', 'performers', 'movies'];
+export const ALL_CATALOGS: CatalogKey[] = ['favorites', 'scenes', 'studios', 'performers'];
 
 const userConfigSchema = z.object({
   accessToken: z.string().optional(),

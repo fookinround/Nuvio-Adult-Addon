@@ -280,16 +280,26 @@ export function rankAndFilterResults(
     const scoreTierDiff = Math.floor(b.matchScore / 15) - Math.floor(a.matchScore / 15);
     if (scoreTierDiff !== 0) return scoreTierDiff;
 
-    // 3. Resolution (4K > 1080p > 720p > SD)
+    // 3. For uncached Usenet, prefer fast-loading 1080p (<= 3GB) over huge multi-GB 4K archives
+    if (!a.cached && !b.cached && a.protocol === 'usenet' && b.protocol === 'usenet') {
+      const aFast = a.resolution === '1080p' && a.sizeBytes > 0 && a.sizeBytes <= 3 * 1024 ** 3;
+      const bFast = b.resolution === '1080p' && b.sizeBytes > 0 && b.sizeBytes <= 3 * 1024 ** 3;
+      if (aFast !== bFast) return aFast ? -1 : 1;
+    }
+
+    // 4. Resolution (4K > 1080p > 720p > SD)
     const resDiff = RESOLUTION_RANK[b.resolution] - RESOLUTION_RANK[a.resolution];
     if (resDiff !== 0) return resDiff;
 
-    // 4. Usenet slightly preferred over torrent when tied
+    // 5. Usenet slightly preferred over torrent when tied
     if (a.protocol !== b.protocol) {
       return a.protocol === 'usenet' ? -1 : 1;
     }
 
-    // 5. Larger file size (usually higher bitrate)
+    // 6. For uncached Usenet, smaller file downloads & extracts faster; for cached, higher bitrate wins
+    if (!a.cached && !b.cached && a.protocol === 'usenet' && a.sizeBytes > 0 && b.sizeBytes > 0) {
+      return a.sizeBytes - b.sizeBytes;
+    }
     return b.sizeBytes - a.sizeBytes;
   });
 }

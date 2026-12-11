@@ -40,8 +40,8 @@ export async function handleResolve(opts: {
     return { status: 410, message: 'Stream link expired — please refresh streams' };
   }
 
-  const maxPolls = opts.maxPolls ?? 5;
-  const pollDelayMs = opts.pollDelayMs ?? 2000;
+  const maxPolls = opts.maxPolls ?? 6;
+  const pollDelayMs = opts.pollDelayMs ?? 1500;
   const hop = opts.hop ?? 0;
 
   // Real-Debrid torrent resolution
@@ -75,7 +75,7 @@ export async function handleResolve(opts: {
         }
       }
 
-      if (hop < 3) {
+      if (hop < 4) {
         const nextUrl = new URL(requestUrl);
         nextUrl.searchParams.set('id', rdId);
         nextUrl.searchParams.set('hop', String(hop + 1));
@@ -84,7 +84,7 @@ export async function handleResolve(opts: {
 
       return {
         status: 202,
-        message: 'Real-Debrid is still caching this torrent. Please click play again in ~30 seconds.',
+        message: 'Real-Debrid is still caching this torrent. Please click play again in ~20 seconds.',
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to resolve via Real-Debrid';
@@ -103,7 +103,18 @@ export async function handleResolve(opts: {
     if (!downloadId) {
       if (protocol === 'usenet') {
         if (!payload.url) return { status: 400, message: 'Missing NZB URL' };
-        downloadId = await torbox.createUsenetDownload(payload.url, payload.title);
+        // Reuse an existing matching Usenet download on TorBox instead of re-downloading
+        const existingList = await torbox.getUsenetList(true);
+        const normTarget = payload.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 60);
+        const existing = existingList.find((item) => {
+          const normName = (item.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+          return normTarget.length >= 10 && normName.includes(normTarget);
+        });
+        if (existing) {
+          downloadId = existing.id;
+        } else {
+          downloadId = await torbox.createUsenetDownload(payload.url, payload.title);
+        }
       } else {
         const magnet = payload.magnet || payload.url;
         if (!magnet) return { status: 400, message: 'Missing magnet or torrent URL' };
@@ -134,7 +145,7 @@ export async function handleResolve(opts: {
       }
     }
 
-    if (hop < 3) {
+    if (hop < 5) {
       const nextUrl = new URL(requestUrl);
       nextUrl.searchParams.set('id', String(downloadId));
       nextUrl.searchParams.set('hop', String(hop + 1));
@@ -144,7 +155,7 @@ export async function handleResolve(opts: {
     return {
       status: 202,
       message:
-        'TorBox is still downloading/extracting this release. Please click play again in ~30 seconds.',
+        'TorBox is still downloading/extracting this release. Click play again in ~15 seconds to resume instantly.',
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to resolve stream via TorBox';
