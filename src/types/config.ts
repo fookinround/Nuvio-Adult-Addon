@@ -1,0 +1,74 @@
+export interface Env {
+  // Non-secret defaults from wrangler.toml
+  TPDB_BASE_URL?: string;
+  STASHDB_URL?: string;
+  NZBFINDER_URL?: string;
+  TREASUREMAPS_URL?: string;
+  PROWLARR_URL?: string;
+  TORBOX_BASE_URL?: string;
+  REALDEBRID_BASE_URL?: string;
+  ADDON_NAME?: string;
+
+  // Worker secrets
+  ACCESS_TOKEN?: string;
+  SIGNING_SECRET?: string;
+  TPDB_API_KEY?: string;
+  STASHDB_API_KEY?: string;
+  TORBOX_API_KEY?: string;
+  REALDEBRID_API_KEY?: string;
+  NZBFINDER_API_KEY?: string;
+  TREASUREMAPS_API_KEY?: string;
+  PROWLARR_API_KEY?: string;
+}
+
+export type CatalogKey = 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';
+
+export interface UserConfig {
+  accessToken?: string;
+  catalogs: CatalogKey[];
+  cachedOnly: boolean;
+  enableTorrents: boolean;
+  enableRealDebrid: boolean;
+  enableProwlarr: boolean;
+  enableStashFallback: boolean;
+  maxSizeGb?: number;
+  minResolution?: '720p' | '1080p' | '2160p' | 'any';
+  // Optional per-URL overrides (when not using Worker secrets)
+  tpdbApiKey?: string;
+  stashdbApiKey?: string;
+  torboxApiKey?: string;
+  realDebridApiKey?: string;
+  nzbfinderUrl?: string;
+  nzbfinderApiKey?: string;
+  treasuremapsUrl?: string;
+  treasuremapsApiKey?: string;
+  prowlarrUrl?: string;
+  prowlarrApiKey?: string;
+}
+
+export interface ResolvedConfig {
+  addonName: string;
+  tpdbBaseUrl: string;
+  tpdbApiKey: string;
+  stashdbUrl: string;
+  stashdbApiKey: string;
+  torboxBaseUrl: string;
+  torboxApiKey: string;
+  realDebridBaseUrl: string;
+  realDebridApiKey: string;
+  nzbfinderUrl: string;
+  nzbfinderApiKey: string;
+  treasuremapsUrl: string;
+  treasuremapsApiKey: string;
+  prowlarrUrl: string;
+  prowlarrApiKey: string;
+  signingSecret: string;
+  catalogs: CatalogKey[];
+  cachedOnly: boolean;
+  enableTorrents: boolean;
+  enableRealDebrid: boolean;
+  enableProwlarr: boolean;
+  enableStashFallback: boolean;
+  maxSizeGb?: number;
+  minResolution: '720p' | '1080p' | '2160p' | 'any';
+}

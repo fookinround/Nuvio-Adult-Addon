@@ -1,0 +1,14 @@
+name = "nuvio-adult-addon"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+TPDB_BASE_URL = "https://api.theporndb.net"
+STASHDB_URL = "https://stashdb.org/graphql"
+NZBFINDER_URL = "https://nzbfinder.ws/api"
+TREASUREMAPS_URL = ""
+PROWLARR_URL = ""
+TORBOX_BASE_URL = "https://api.torbox.app/v1/api"
+REALDEBRID_BASE_URL = "https://api.real-debrid.com/rest/1.0"
+ADDON_NAME = "Nuvio Adult"

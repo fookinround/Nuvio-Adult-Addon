@@ -1,0 +1,198 @@
+import { RealDebridClient } from '../debrid/realdebrid';
+import { TorBoxClient } from '../debrid/torbox';
+import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
+import { searchProwlarr } from '../indexers/prowlarr';
+import {
+  buildSearchQueries,
+  formatBytes,
+  rankAndFilterResults,
+} from '../indexers/queryBuilder';
+import { MetadataService } from '../providers/metadata';
+import type { ResolvedConfig } from '../types/config';
+import type { IndexerResult } from '../types/metadata';
+import type { Stream } from '../types/stremio';
+import { withEdgeCache } from '../utils/cache';
+import { signPayload } from '../utils/crypto';
+
+export interface ResolveTokenPayload {
+  protocol: 'usenet' | 'torrent' | 'rd';
+  url?: string;
+  magnet?: string;
+  title: string;
+  exp: number; // Unix timestamp (seconds)
+}
+
+export async function handleStream(
+  config: ResolvedConfig,
+  rawId: string,
+  origin: string,
+  configPrefix: string
+): Promise<{ streams: Stream[] }> {
+  const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
+  const metadata = new MetadataService(config);
+  const mediaItem = await metadata.getMediaItem(id);
+
+  if (!mediaItem) {
+    return { streams: [] };
+  }
+
+  const queries = buildSearchQueries(mediaItem);
+  if (queries.length === 0) {
+    return { streams: [] };
+  }
+
+  const newznabIndexers: NewznabIndexerConfig[] = [];
+  if (config.nzbfinderUrl && config.nzbfinderApiKey) {
+    newznabIndexers.push({
+      name: 'NZBFinder',
+      baseUrl: config.nzbfinderUrl,
+      apiKey: config.nzbfinderApiKey,
+    });
+  }
+  if (config.treasuremapsUrl && config.treasuremapsApiKey) {
+    newznabIndexers.push({
+      name: 'Treasure Maps',
+      baseUrl: config.treasuremapsUrl,
+      apiKey: config.treasuremapsApiKey,
+    });
+  }
+
+  const allResults = await withEdgeCache<IndexerResult[]>(`search:${id}`, 300, async () => {
+    const collected: IndexerResult[] = [];
+
+    for (let i = 0; i < queries.length; i++) {
+      const q = queries[i];
+      const tasks: Array<Promise<IndexerResult[]>> = newznabIndexers.map((idx) =>
+        searchNewznab(idx, q, mediaItem)
+      );
+
+      if (config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey) {
+        tasks.push(
+          searchProwlarr({
+            baseUrl: config.prowlarrUrl,
+            apiKey: config.prowlarrApiKey,
+            query: q,
+            mediaItem,
+            includeTorrents: config.enableTorrents,
+          })
+        );
+      }
+
+      const batch = await Promise.all(tasks);
+      for (const list of batch) {
+        collected.push(...list);
+      }
+
+      // If Tier 1 already returned >= 5 strong matches, skip broader fallback queries
+      const strongHits = collected.filter((r) => r.matchScore >= 55).length;
+      if (strongHits >= 5) break;
+    }
+
+    return collected;
+  });
+
+  if (allResults.length === 0) {
+    return { streams: [] };
+  }
+
+  // Batch check TorBox cache status for Usenet & Torrents
+  const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+  const realDebrid = new RealDebridClient(config.realDebridBaseUrl, config.realDebridApiKey);
+  const useRd = config.enableRealDebrid && config.enableTorrents && realDebrid.isConfigured;
+
+  if (torbox.isConfigured) {
+    const usenetHashes = allResults
+      .filter((r) => r.protocol === 'usenet' && r.cacheHash)
+      .map((r) => r.cacheHash!);
+    const torrentHashes = allResults
+      .filter((r) => r.protocol === 'torrent' && r.cacheHash)
+      .map((r) => r.cacheHash!);
+
+    const [cachedUsenet, cachedTorrents] = await Promise.all([
+      torbox.checkUsenetCached(usenetHashes),
+      torbox.checkTorrentCached(torrentHashes),
+    ]);
+
+    for (const r of allResults) {
+      if (r.protocol === 'usenet' && r.cacheHash) {
+        r.cached = cachedUsenet.has(r.cacheHash.toLowerCase());
+      } else if (r.protocol === 'torrent' && r.cacheHash) {
+        r.cached = cachedTorrents.has(r.cacheHash.toLowerCase());
+      }
+    }
+  }
+
+  const ranked = rankAndFilterResults(allResults, config).slice(0, 20);
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6-hour token validity
+  const prefix = configPrefix ? `/${configPrefix}` : '';
+
+  const streams: Stream[] = [];
+  for (const candidate of ranked) {
+    const metaLine = [
+      `📦 ${formatBytes(candidate.sizeBytes)}`,
+      candidate.codec ? `🎞️ ${candidate.codec}` : null,
+      `🔍 ${candidate.indexer}`,
+      candidate.protocol === 'torrent' && candidate.seeders !== undefined
+        ? `👤 ${candidate.seeders}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join('  •  ');
+
+    // TorBox stream (Usenet or Torrent)
+    if (torbox.isConfigured || candidate.protocol === 'usenet') {
+      const payload: ResolveTokenPayload = {
+        protocol: candidate.protocol,
+        url: candidate.downloadUrl,
+        magnet: candidate.magnetUrl,
+        title: candidate.title,
+        exp,
+      };
+      const token = await signPayload(payload, config.signingSecret);
+      const resolveUrl = `${origin}${prefix}/resolve/${candidate.protocol}/${token}`;
+
+      const badge = candidate.cached ? '⚡' : '☁️';
+      const protoLabel = candidate.protocol === 'usenet' ? 'Usenet' : 'Torrent';
+
+      streams.push({
+        name: `${badge} TorBox ${protoLabel}\n${candidate.resolution}`,
+        description: `${candidate.title}\n${metaLine}`,
+        url: resolveUrl,
+        behaviorHints: {
+          notWebReady: false,
+          bingeGroup: `nuvio-adult-${candidate.protocol}-${candidate.resolution}`,
+          filename: candidate.title,
+          videoSize: candidate.sizeBytes || undefined,
+        },
+      });
+    }
+
+    // Real-Debrid stream (Torrents only — RD does not support Usenet NZBs)
+    if (useRd && candidate.protocol === 'torrent' && (candidate.magnetUrl || candidate.infoHash)) {
+      const magnet =
+        candidate.magnetUrl || `magnet:?xt=urn:btih:${candidate.infoHash}`;
+      const rdPayload: ResolveTokenPayload = {
+        protocol: 'rd',
+        magnet,
+        title: candidate.title,
+        exp,
+      };
+      const rdToken = await signPayload(rdPayload, config.signingSecret);
+      const rdResolveUrl = `${origin}${prefix}/resolve/rd/${rdToken}`;
+
+      streams.push({
+        name: `🎬 Real-Debrid\n${candidate.resolution}`,
+        description: `${candidate.title}\n${metaLine}`,
+        url: rdResolveUrl,
+        behaviorHints: {
+          notWebReady: false,
+          bingeGroup: `nuvio-adult-rd-${candidate.resolution}`,
+          filename: candidate.title,
+          videoSize: candidate.sizeBytes || undefined,
+        },
+      });
+    }
+  }
+
+  return { streams };
+}

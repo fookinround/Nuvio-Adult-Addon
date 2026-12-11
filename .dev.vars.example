@@ -1,0 +1,25 @@
+# Copy to .dev.vars for local `npm run dev` testing (never commit .dev.vars)
+# In production, set these via `npx wrangler secret put <NAME>`
+
+# Required for private access protection (optional, recommended)
+ACCESS_TOKEN=change-me-to-a-random-secret
+SIGNING_SECRET=change-me-to-another-random-secret
+
+# Primary metadata & posters
+TPDB_API_KEY=
+# Optional StashDB fallback
+STASHDB_API_KEY=
+
+# TorBox (Usenet-capable Pro plan) & Real-Debrid (Torrents)
+TORBOX_API_KEY=
+REALDEBRID_API_KEY=
+
+# Newznab indexers
+NZBFINDER_URL=https://nzbfinder.ws/api
+NZBFINDER_API_KEY=
+TREASUREMAPS_URL=
+TREASUREMAPS_API_KEY=
+
+# Optional Prowlarr (extra Usenet & Torrent indexers)
+PROWLARR_URL=
+PROWLARR_API_KEY=
