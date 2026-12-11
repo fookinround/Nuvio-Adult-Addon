@@ -72,7 +72,7 @@ export function parseNewznabXml(
     const sizeBytes = Number.parseInt(sizeStr, 10) || 0;
 
     const matchScore = scoreCandidate(title, mediaItem);
-    if (matchScore < 20) continue;
+    if (matchScore < 40) continue;
 
     results.push({
       title,

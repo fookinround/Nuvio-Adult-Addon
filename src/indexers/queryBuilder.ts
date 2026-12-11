@@ -29,8 +29,25 @@ function tokenize(str: string): string[] {
     .filter((w) => w.length >= 2);
 }
 
+function compactAlphaNum(str: string): string {
+  return str.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function compactStudioName(studio: string): string {
+  return studio.replace(/['’`]/g, '').replace(/[^a-zA-Z0-9]+/g, '').trim();
+}
+
+function shortTitleWords(title: string, performer?: string): string {
+  const perfTokens = new Set(performer ? tokenize(performer) : []);
+  const words = tokenize(title).filter(
+    (w) => !perfTokens.has(w) && !['the', 'and', 'with', 'for', 'her', 'his', 'from', 'into'].includes(w)
+  );
+  return words.slice(0, 4).join(' ');
+}
+
 /**
- * Generates up to 3 tiered search queries tailored for adult Usenet/torrent releases.
+ * Generates up to 4 tiered search queries tailored for real-world adult Usenet & torrent naming:
+ * e.g. `AuntJudysXXX.26.12.04.Dee.Williams.XXX.1080p.MP4-WRB`
  */
 export function buildSearchQueries(item: NormalizedMediaItem): string[] {
   const queries: string[] = [];
@@ -48,38 +65,44 @@ export function buildSearchQueries(item: NormalizedMediaItem): string[] {
     if (compact !== item.code) pushUnique(compact);
   }
 
-  const studio = item.site?.name?.trim();
+  const rawStudio = item.site?.name?.trim();
+  const studioCompact = rawStudio ? compactStudioName(rawStudio) : undefined;
   const primaryPerformer = item.performers[0]?.name?.trim();
   const shortDate = item.date ? item.date.slice(2).replace(/-/g, '.') : undefined; // YY.MM.DD
+  const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
-    // Tier 1: Studio + YY.MM.DD + Performer (standard Usenet scene release convention)
-    if (studio && shortDate && primaryPerformer) {
-      pushUnique(`${studio} ${shortDate} ${primaryPerformer}`);
-    } else if (studio && shortDate) {
-      pushUnique(`${studio} ${shortDate}`);
+    // Tier 1: Concatenated Studio + Performer (matches `AuntJudysXXX.26.12.04.Dee.Williams` even with date drift)
+    if (studioCompact && primaryPerformer) {
+      pushUnique(`${studioCompact} ${primaryPerformer}`);
     }
 
-    // Tier 2: Studio + Scene Title
-    if (studio && item.title) {
-      pushUnique(`${studio} ${item.title}`);
+    // Tier 2: Date + Performer (matches even when network/sub-site name differs)
+    if (shortDate && primaryPerformer) {
+      pushUnique(`${shortDate} ${primaryPerformer}`);
     }
 
-    // Tier 3: Performer + Scene Title (or bare Title)
-    if (primaryPerformer && item.title) {
-      pushUnique(`${primaryPerformer} ${item.title}`);
-    } else if (item.title) {
-      pushUnique(item.title);
+    // Tier 3: Primary Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
+    if (primaryPerformer) {
+      pushUnique(primaryPerformer);
+    }
+
+    // Tier 4: Compact Studio + Short Title (fallback when performer is missing or title-based release)
+    if (studioCompact && shortTitle) {
+      pushUnique(`${studioCompact} ${shortTitle}`);
+    } else if (shortTitle) {
+      pushUnique(shortTitle);
     }
   } else {
     // Movies & JAV fallback
     const year = item.date?.slice(0, 4);
-    if (item.title && year) pushUnique(`${item.title} ${year}`);
-    if (studio && item.title) pushUnique(`${studio} ${item.title}`);
+    if (shortTitle && year) pushUnique(`${shortTitle} ${year}`);
+    if (studioCompact && shortTitle) pushUnique(`${studioCompact} ${shortTitle}`);
+    if (primaryPerformer && shortTitle) pushUnique(`${primaryPerformer} ${shortTitle}`);
     if (item.title) pushUnique(item.title);
   }
 
-  return queries.slice(0, 3);
+  return queries.slice(0, 4);
 }
 
 export function parseReleaseInfo(title: string): {
@@ -90,7 +113,7 @@ export function parseReleaseInfo(title: string): {
   const lower = title.toLowerCase();
 
   let resolution: IndexerResult['resolution'] = 'SD';
-  if (/\b(2160p|4k|uhd)\b/.test(lower)) {
+  if (/\b(2160p|4k|uhd|6k|8k)\b/.test(lower)) {
     resolution = '2160p';
   } else if (/\b(1080p|fhd|fullhd)\b/.test(lower)) {
     resolution = '1080p';
@@ -111,43 +134,70 @@ export function parseReleaseInfo(title: string): {
   return { resolution, codec, isJunk };
 }
 
+function extractReleaseDateMs(releaseTitle: string): number | null {
+  // Match YYYY.MM.DD or YY.MM.DD (separated by . - _ or space)
+  const ymd = releaseTitle.match(/(?:^|[^0-9])(\d{2,4})[.\-\s_](\d{2})[.\-\s_](\d{2})(?:$|[^0-9])/);
+  if (ymd) {
+    let year = Number.parseInt(ymd[1], 10);
+    const month = Number.parseInt(ymd[2], 10);
+    const day = Number.parseInt(ymd[3], 10);
+    if (year < 100) year += 2000;
+    if (year >= 1990 && year <= 2035 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month - 1, day);
+    }
+  }
+  // Match DD.MM.YYYY
+  const dmy = releaseTitle.match(/(?:^|[^0-9])(\d{2})[.\-\s_](\d{2})[.\-\s_](20\d{2})(?:$|[^0-9])/);
+  if (dmy) {
+    const day = Number.parseInt(dmy[1], 10);
+    const month = Number.parseInt(dmy[2], 10);
+    const year = Number.parseInt(dmy[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month - 1, day);
+    }
+  }
+  return null;
+}
+
 /**
  * Computes a 0-100 relevance score comparing a Usenet/torrent release title to a NormalizedMediaItem.
  */
 export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem): number {
   const normRelease = cleanToken(releaseTitle);
-  const releaseCompact = normRelease.replace(/\s+/g, '');
+  const releaseCompact = compactAlphaNum(releaseTitle);
   let score = 0;
 
   // JAV / scene code match is very strong
   if (item.code) {
-    const codeCompact = cleanToken(item.code).replace(/\s+/g, '');
+    const codeCompact = compactAlphaNum(item.code);
     if (codeCompact.length >= 4 && releaseCompact.includes(codeCompact)) {
       score += 65;
     }
   }
 
-  // Studio name match
+  // Studio name match (full compact match or stripped of trailing xxx/com)
   if (item.site?.name) {
-    const studioCompact = cleanToken(item.site.name).replace(/\s+/g, '');
+    const studioCompact = compactAlphaNum(item.site.name);
+    const studioBase = studioCompact.replace(/(xxx|com|net|tv)$/, '');
     if (studioCompact.length >= 3 && releaseCompact.includes(studioCompact)) {
+      score += 35;
+    } else if (studioBase.length >= 4 && releaseCompact.includes(studioBase)) {
       score += 25;
     }
   }
 
-  // Date match (YY.MM.DD or YYYY.MM.DD)
+  // Date match (exact day = +35, within ±3 days = +25 to handle Usenet/torrent rip lag)
   if (item.date && item.date.length >= 10) {
-    const yyyy = item.date.slice(0, 4);
-    const yy = item.date.slice(2, 4);
-    const mm = item.date.slice(5, 7);
-    const dd = item.date.slice(8, 10);
-    const fullDateRegex = new RegExp(`\\b(${yyyy}|${yy})[.\\-\\s_]${mm}[.\\-\\s_]${dd}\\b`);
-    if (fullDateRegex.test(releaseTitle)) {
-      score += 30;
+    const targetMs = Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`);
+    const relMs = extractReleaseDateMs(releaseTitle);
+    if (!Number.isNaN(targetMs) && relMs !== null) {
+      const diffDays = Math.abs(relMs - targetMs) / (1000 * 60 * 60 * 24);
+      if (diffDays === 0) score += 35;
+      else if (diffDays <= 3) score += 25;
     }
   }
 
-  // Performer match (up to +25)
+  // Performer match (up to +30)
   let performerHits = 0;
   for (const performer of item.performers) {
     const pTokens = tokenize(performer.name);
@@ -156,14 +206,14 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
   if (performerHits > 0) {
-    score += Math.min(25, performerHits * 15);
+    score += Math.min(30, performerHits * 20);
   }
 
-  // Title token overlap (up to +30)
-  const titleTokens = tokenize(item.title);
+  // Title token overlap (up to +25, ignoring performer name & stop words)
+  const titleTokens = tokenize(shortTitleWords(item.title, item.performers[0]?.name));
   if (titleTokens.length > 0) {
     const matched = titleTokens.filter((t) => normRelease.includes(t)).length;
-    score += Math.round((matched / titleTokens.length) * 30);
+    score += Math.round((matched / titleTokens.length) * 25);
   }
 
   return Math.min(100, score);

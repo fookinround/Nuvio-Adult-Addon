@@ -58,7 +58,7 @@ export async function handleStream(
     });
   }
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`search:${id}`, 300, async () => {
+  const allResults = await withEdgeCache<IndexerResult[]>(`v2:search:${id}`, 300, async () => {
     const collected: IndexerResult[] = [];
 
     for (let i = 0; i < queries.length; i++) {

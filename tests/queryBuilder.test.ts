@@ -33,11 +33,32 @@ const sampleJav: NormalizedMediaItem = {
 };
 
 describe('queryBuilder', () => {
-  it('generates tiered scene queries starting with Studio + YY.MM.DD + Performer', () => {
+  it('generates tiered scene queries starting with CompactStudio + Performer, Date + Performer, and Performer', () => {
     const queries = buildSearchQueries(sampleScene);
-    expect(queries[0]).toBe('Vixen 25.04.18 Jane Doe');
-    expect(queries).toContain('Vixen Midnight Poolside');
-    expect(queries).toContain('Jane Doe Midnight Poolside');
+    expect(queries[0]).toBe('Vixen Jane Doe');
+    expect(queries).toContain('25.04.18 Jane Doe');
+    expect(queries).toContain('Jane Doe');
+  });
+
+  it('compacts studio names with apostrophes/spaces and matches ±3 day date drift', () => {
+    const scene: NormalizedMediaItem = {
+      id: 'aj-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Dee Williams Offers Dating Advice with Hands-On Tips for Her Stepson',
+      date: '2026-12-03',
+      site: { id: 's-aj', source: 'stash', name: "Aunt Judy's XXX" },
+      performers: [{ id: 'p-dw', source: 'stash', name: 'Dee Williams' }],
+      tags: [],
+    };
+    const queries = buildSearchQueries(scene);
+    expect(queries[0]).toBe('AuntJudysXXX Dee Williams');
+    expect(
+      scoreCandidate('AuntJudysXXX.26.12.04.Dee.Williams.XXX.1080p.MP4-WRB', scene)
+    ).toBeGreaterThanOrEqual(80);
+    expect(
+      scoreCandidate('ARPorn.Stepmom.Knows.Breast.Dee.Williams.Oculus.Go.4K_VR', scene)
+    ).toBeLessThan(40);
   });
 
   it('prioritizes JAV code for JAV items', () => {

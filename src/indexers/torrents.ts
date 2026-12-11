@@ -74,7 +74,7 @@ export async function searchApibay(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 20) continue;
+      if (matchScore < 40) continue;
 
       const sizeBytes = Number.parseInt(String(item.size ?? '0'), 10) || 0;
       const seeders = Number.parseInt(String(item.seeders ?? '0'), 10) || 0;
@@ -145,7 +145,7 @@ export async function searchKnaben(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 20) continue;
+      if (matchScore < 40) continue;
 
       const origin = hit.cachedOrigin
         ? hit.cachedOrigin.replace(/\s*\(proxy\)/i, '').trim()
