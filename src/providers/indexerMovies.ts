@@ -81,7 +81,7 @@ async function fetchFeedItems(baseUrl: string, apiKey: string, opts: { page?: nu
   url.searchParams.set('apikey', apiKey);
   url.searchParams.set('limit', '45');
   if (offset > 0) url.searchParams.set('offset', String(offset));
-  if (opts.q) url.searchParams.set('q', opts.q);
+  url.searchParams.set('q', opts.q || '1080p');
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
