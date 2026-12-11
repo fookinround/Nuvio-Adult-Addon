@@ -385,7 +385,7 @@ export class MetadataService {
 
   async listMovies(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const cacheKey = `v5:catalog:movies:${filter}:${this.tmdb.isConfigured ? 'tmdb' : 'nzb'}:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const cacheKey = `v6:catalog:movies:${filter}:${this.tmdb.isConfigured ? 'tmdb' : 'nzb'}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 900, async () => {
       // 1. TMDB Adult Movies (rich widescreen backdrops, cast, overview)
       if (this.tmdb.isConfigured) {

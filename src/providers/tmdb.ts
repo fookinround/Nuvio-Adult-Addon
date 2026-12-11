@@ -4,22 +4,22 @@ const TMDB_BASE = 'https://api.themoviedb.org/3';
 const TMDB_IMG_WIDE = 'https://image.tmdb.org/t/p/w780';
 const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w500';
 
-// Major adult movie studios on TMDB (used so Discover returns genuine adult features, not mainstream films)
+// Verified TMDB company IDs for major adult feature movie studios
 const ADULT_STUDIO_COMPANY_IDS = [
-  '6226',   // Penthouse
-  '6111',   // Digital Playground
-  '59118',  // Wicked Pictures
-  '6228',   // Vivid
+  '8552',   // Brazzers
+  '97168',  // Vixen (US)
+  '6112',   // Digital Playground
   '6463',   // Evil Angel
-  '7840',   // Brazzers
-  '107132', // Vixen
-  '115032', // Blacked
-  '98316',  // Deeper
-  '6227',   // Private
-  '10064',  // Marc Dorcel
-  '13521',  // New Sensations
+  '7840',   // Wicked (US)
+  '63844',  // Blacked
+  '103790', // Blacked Raw
+  '120963', // Deeper
+  '72478',  // Tushy
   '6671',   // Sweet Sinner
-  '1891',   // Adam & Eve
+  '6122',   // New Sensations
+  '6258',   // Dorcel
+  '5979',   // Vivid Entertainment
+  '6316',   // Naughty America
 ].join('|');
 
 interface TmdbMovieRaw {
@@ -138,7 +138,9 @@ export class TmdbClient {
       page: opts.page ?? 1,
       language: 'en-US',
     });
-    const results = (data.results || []).filter((m) => m.poster_path || m.backdrop_path);
+    const results = (data.results || []).filter(
+      (m) => m.adult === true && (m.poster_path || m.backdrop_path)
+    );
     return results.map(normalizeTmdbMovie);
   }
 
