@@ -53,7 +53,6 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'tpdb-studios',
       'tpdb-performers',
       'tpdb-movies',
-      'tpdb-jav',
     ]);
   });
 
