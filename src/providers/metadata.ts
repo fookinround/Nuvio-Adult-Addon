@@ -213,6 +213,89 @@ export class MetadataService {
     return 'TRENDING';
   }
 
+  async listFavoriteScenes(opts: { page?: number; genre?: string }): Promise<MetaPreview[]> {
+    const filter = this.config.contentFilter;
+    const g = opts.genre?.toLowerCase() || '';
+    const favoritesMode: 'ALL' | 'PERFORMER' | 'STUDIO' =
+      g === 'favorite performers'
+        ? 'PERFORMER'
+        : g === 'favorite studios'
+          ? 'STUDIO'
+          : 'ALL';
+    const sort: 'TRENDING' | 'DATE' = g === 'trending' ? 'TRENDING' : 'DATE';
+    const cacheKey = `v3:fav:scenes:${filter}:${favoritesMode}:${sort}:${opts.page ?? 1}`;
+
+    return withEdgeCache(cacheKey, 180, async () => {
+      if (this.stash.isConfigured) {
+        try {
+          const items = await this.stash.listScenes({
+            page: opts.page,
+            perPage: 50,
+            favorites: favoritesMode,
+            sort,
+          });
+          const allowed = items
+            .filter((item) => isAllowedMediaItem(item, filter))
+            .slice(0, 25);
+          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
+        } catch {
+          // Fall back to trending scenes
+        }
+      }
+      // Graceful fallback if no favorites have been starred yet on StashDB
+      if ((opts.page ?? 1) === 1) {
+        return this.listScenes({ page: 1 });
+      }
+      return [];
+    });
+  }
+
+  async listFavoritePerformers(opts: { page?: number }): Promise<MetaPreview[]> {
+    const filter = this.config.contentFilter;
+    const femaleOnly = filter === 'straight';
+    const cacheKey = `v3:fav:performers:${filter}:${opts.page ?? 1}`;
+
+    return withEdgeCache(cacheKey, 180, async () => {
+      if (!this.stash.isConfigured) return [];
+      try {
+        const items = await this.stash.listPerformers({
+          page: opts.page,
+          perPage: 35,
+          femaleOnly,
+          isFavorite: true,
+        });
+        return items
+          .filter((p) => isAllowedPerformer(p, filter))
+          .slice(0, 25)
+          .map(performerToMetaPreview);
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async listFavoriteStudios(opts: { page?: number }): Promise<MetaPreview[]> {
+    const filter = this.config.contentFilter;
+    const cacheKey = `v3:fav:studios:${filter}:${opts.page ?? 1}`;
+
+    return withEdgeCache(cacheKey, 180, async () => {
+      if (!this.stash.isConfigured) return [];
+      try {
+        const items = await this.stash.listStudios({
+          page: opts.page,
+          perPage: 35,
+          isFavorite: true,
+        });
+        return items
+          .filter((s) => isAllowedStudio(s, filter))
+          .slice(0, 25)
+          .map(siteToMetaPreview);
+      } catch {
+        return [];
+      }
+    });
+  }
+
   async listScenes(opts: { page?: number; q?: string; genre?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const sort = this.resolveStashSort(opts.genre);

@@ -27,8 +27,41 @@ const SCENE_FILTERS = [
   'Pure Taboo',
 ];
 
+const FAVORITE_SCENE_FILTERS = [
+  'All Favorites',
+  'Favorite Performers',
+  'Favorite Studios',
+  'Trending',
+];
+
 export function buildManifest(config: ResolvedConfig): Manifest {
   const catalogs: CatalogDefinition[] = [];
+
+  if (config.catalogs.includes('favorites')) {
+    catalogs.push(
+      {
+        type: 'movie',
+        id: 'stash-fav-scenes',
+        name: 'For You (StashDB Favorites)',
+        extra: [
+          { name: 'genre', isRequired: false, options: FAVORITE_SCENE_FILTERS },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'series',
+        id: 'stash-fav-performers',
+        name: 'My Favorite Performers',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-fav-studios',
+        name: 'My Favorite Studios',
+        extra: [{ name: 'skip', isRequired: false }],
+      }
+    );
+  }
 
   if (config.catalogs.includes('scenes')) {
     catalogs.push({
@@ -93,10 +126,10 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.0.0',
+    version: '1.1.0',
     name: config.addonName,
     description:
-      'Adults-only Nuvio & Stremio addon with ThePornDB/StashDB posters & metadata, Studio/Performer catalogs, and TorBox Usenet/Torrent streaming.',
+      'Adults-only Nuvio & Stremio addon with StashDB Favorites sync, ThePornDB/StashDB posters, Studio/Performer catalogs, and TorBox/Real-Debrid streaming.',
     types: ['movie', 'series'],
     idPrefixes: ['tpdb:', 'stash:'],
     resources: [

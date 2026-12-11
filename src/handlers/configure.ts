@@ -140,6 +140,7 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
     <div class="card">
       <h2>Catalogs</h2>
       <div class="grid">
+        <label class="check"><input type="checkbox" name="cat" value="favorites" checked /> StashDB Favorites (For You, Performers &amp; Studios)</label>
         <label class="check"><input type="checkbox" name="cat" value="scenes" checked /> Adult Scenes (with Studio filter)</label>
         <label class="check"><input type="checkbox" name="cat" value="studios" checked /> Studios &amp; Sites</label>
         <label class="check"><input type="checkbox" name="cat" value="performers" checked /> Performers / Actresses</label>

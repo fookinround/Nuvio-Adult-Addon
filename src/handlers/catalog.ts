@@ -30,6 +30,21 @@ export async function handleCatalog(
   const extra = parseExtraSegment(extraRaw);
   const page = Math.floor(extra.skip / 25) + 1;
 
+  if (type === 'movie' && catalogId === 'stash-fav-scenes') {
+    const metas = await metadata.listFavoriteScenes({ page, genre: extra.genre });
+    return { metas };
+  }
+
+  if (type === 'series' && catalogId === 'stash-fav-performers') {
+    const metas = await metadata.listFavoritePerformers({ page });
+    return { metas };
+  }
+
+  if (type === 'series' && catalogId === 'stash-fav-studios') {
+    const metas = await metadata.listFavoriteStudios({ page });
+    return { metas };
+  }
+
   if (type === 'movie' && catalogId === 'tpdb-scenes') {
     const metas = await metadata.listScenes({ page, q: extra.search, genre: extra.genre });
     return { metas };

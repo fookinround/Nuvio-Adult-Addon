@@ -21,7 +21,7 @@ export interface Env {
   PROWLARR_API_KEY?: string;
 }
 
-export type CatalogKey = 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';
+export type CatalogKey = 'favorites' | 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';
 export type ContentFilter = 'straight' | 'all';
 export type SceneSort = 'trending' | 'popularity' | 'date';
 

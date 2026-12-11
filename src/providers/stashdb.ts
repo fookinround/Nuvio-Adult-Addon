@@ -161,6 +161,7 @@ export class StashDbClient {
     studioId?: string;
     performerId?: string;
     sort?: 'TRENDING' | 'POPULARITY' | 'DATE';
+    favorites?: 'ALL' | 'PERFORMER' | 'STUDIO';
   } = {}): Promise<NormalizedMediaItem[]> {
     const input: Record<string, unknown> = {
       page: opts.page ?? 1,
@@ -171,6 +172,7 @@ export class StashDbClient {
     if (opts.q) input.text = opts.q;
     if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES' };
     if (opts.performerId) input.performers = { value: [opts.performerId], modifier: 'INCLUDES' };
+    if (opts.favorites) input.favorites = opts.favorites;
 
     const data = await this.gql<{ queryScenes: { scenes: StashSceneRaw[] } }>(
       `query QueryScenes($input: SceneQueryInput!) {
@@ -198,6 +200,7 @@ export class StashDbClient {
     perPage?: number;
     q?: string;
     femaleOnly?: boolean;
+    isFavorite?: boolean;
   } = {}): Promise<NormalizedPerformer[]> {
     const input: Record<string, unknown> = {
       page: opts.page ?? 1,
@@ -207,6 +210,7 @@ export class StashDbClient {
     };
     if (opts.q) input.name = opts.q;
     if (opts.femaleOnly) input.gender = 'FEMALE';
+    if (opts.isFavorite) input.is_favorite = true;
 
     const data = await this.gql<{ queryPerformers: { performers: StashPerformerRaw[] } }>(
       `query QueryPerformers($input: PerformerQueryInput!) {
@@ -233,12 +237,18 @@ export class StashDbClient {
     }
   }
 
-  async listStudios(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedSite[]> {
+  async listStudios(opts: {
+    page?: number;
+    perPage?: number;
+    q?: string;
+    isFavorite?: boolean;
+  } = {}): Promise<NormalizedSite[]> {
     const input: Record<string, unknown> = {
       page: opts.page ?? 1,
       per_page: opts.perPage ?? 25,
     };
     if (opts.q) input.name = opts.q;
+    if (opts.isFavorite) input.is_favorite = true;
 
     const data = await this.gql<{ queryStudios: { studios: StashStudioRaw[] } }>(
       `query QueryStudios($input: StudioQueryInput!) {

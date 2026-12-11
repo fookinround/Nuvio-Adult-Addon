@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import type { CatalogKey, Env, ResolvedConfig, UserConfig } from '../types/config';
 
-export const ALL_CATALOGS: CatalogKey[] = ['scenes', 'studios', 'performers', 'movies', 'jav'];
+export const ALL_CATALOGS: CatalogKey[] = ['favorites', 'scenes', 'studios', 'performers', 'movies', 'jav'];
 
 const userConfigSchema = z.object({
   accessToken: z.string().optional(),
-  catalogs: z.array(z.enum(['scenes', 'studios', 'performers', 'movies', 'jav'])).optional(),
+  catalogs: z.array(z.enum(['favorites', 'scenes', 'studios', 'performers', 'movies', 'jav'])).optional(),
   contentFilter: z.enum(['straight', 'all']).optional(),
   sceneSort: z.enum(['trending', 'popularity', 'date']).optional(),
   cachedOnly: z.boolean().optional(),
