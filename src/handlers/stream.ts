@@ -7,6 +7,7 @@ import {
   formatBytes,
   rankAndFilterResults,
 } from '../indexers/queryBuilder';
+import { searchApibay, searchKnaben } from '../indexers/torrents';
 import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult } from '../types/metadata';
@@ -65,6 +66,11 @@ export async function handleStream(
       const tasks: Array<Promise<IndexerResult[]>> = newznabIndexers.map((idx) =>
         searchNewznab(idx, q, mediaItem)
       );
+
+      if (config.enableTorrents) {
+        tasks.push(searchApibay(q, mediaItem));
+        tasks.push(searchKnaben(q, mediaItem));
+      }
 
       if (config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey) {
         tasks.push(
