@@ -92,7 +92,7 @@ export function parseReleaseInfo(title: string): {
   let resolution: IndexerResult['resolution'] = 'SD';
   if (/\b(2160p|4k|uhd)\b/.test(lower)) {
     resolution = '2160p';
-  } else if (/\b(1080p|fhd)\b/.test(lower)) {
+  } else if (/\b(1080p|fhd|fullhd)\b/.test(lower)) {
     resolution = '1080p';
   } else if (/\b(720p|hd)\b/.test(lower)) {
     resolution = '720p';
