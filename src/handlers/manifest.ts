@@ -27,11 +27,53 @@ const SCENE_FILTERS = [
   'Pure Taboo',
 ];
 
+const POPULAR_TAGS = [
+  'MILF',
+  'Mature',
+  'Cougar',
+  'Stepmom',
+  'Big Tits',
+  'Natural Tits',
+  'Busty',
+  'Brunette',
+  'Blonde',
+  'Redhead',
+  'Petite',
+  'Curvy',
+  'Latina',
+  'Asian',
+  'Ebony',
+  'POV',
+  'Amateur',
+  'Homemade',
+  'Anal',
+  'Creampie',
+  'Threesome',
+  'Lesbian',
+  'Interracial',
+  'Massage',
+  'Office',
+  'Lingerie',
+  'Stockings',
+  'Public',
+  'Casting',
+];
+
 const FAVORITE_SCENE_FILTERS = [
   'All Favorites',
   'Favorite Performers',
   'Favorite Studios',
   'Trending',
+  'MILF',
+  'Mature',
+  'Cougar',
+  'Stepmom',
+  'Big Tits',
+  'POV',
+  'Anal',
+  'Creampie',
+  'Threesome',
+  'Amateur',
 ];
 
 export function buildManifest(config: ResolvedConfig): Manifest {
@@ -64,16 +106,27 @@ export function buildManifest(config: ResolvedConfig): Manifest {
   }
 
   if (config.catalogs.includes('scenes')) {
-    catalogs.push({
-      type: 'movie',
-      id: 'tpdb-scenes',
-      name: 'Adult Scenes',
-      extra: [
-        { name: 'search', isRequired: false },
-        { name: 'genre', isRequired: false, options: SCENE_FILTERS },
-        { name: 'skip', isRequired: false },
-      ],
-    });
+    catalogs.push(
+      {
+        type: 'movie',
+        id: 'tpdb-scenes',
+        name: 'Adult Scenes',
+        extra: [
+          { name: 'search', isRequired: false },
+          { name: 'genre', isRequired: false, options: SCENE_FILTERS },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-tags',
+        name: 'Discover by Tag',
+        extra: [
+          { name: 'genre', isRequired: true, options: POPULAR_TAGS },
+          { name: 'skip', isRequired: false },
+        ],
+      }
+    );
   }
 
   if (config.catalogs.includes('studios')) {
@@ -126,7 +179,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.1.1',
+    version: '1.2.0',
     name: config.addonName,
     description:
       'Adults-only Nuvio & Stremio addon with StashDB Favorites sync, ThePornDB/StashDB posters, Studio/Performer catalogs, and TorBox/Real-Debrid streaming.',

@@ -213,9 +213,50 @@ export class MetadataService {
     return 'TRENDING';
   }
 
+  private async resolveStashTagId(tagName: string): Promise<string | null> {
+    if (!this.stash.isConfigured) return null;
+    return withEdgeCache(`tag-id:${tagName.toLowerCase()}`, 86400, () =>
+      this.stash.findTagId(tagName)
+    );
+  }
+
+  async listScenesByTag(opts: { tag?: string; page?: number }): Promise<MetaPreview[]> {
+    const filter = this.config.contentFilter;
+    const tag = opts.tag?.trim() || 'MILF';
+    const cacheKey = `v3:tag:scenes:${filter}:${tag.toLowerCase()}:${opts.page ?? 1}`;
+
+    return withEdgeCache(cacheKey, 900, async () => {
+      if (this.stash.isConfigured) {
+        try {
+          const tagId = await this.resolveStashTagId(tag);
+          const items = await this.stash.listScenes({
+            page: opts.page,
+            perPage: 50,
+            tagId: tagId || undefined,
+            q: tagId ? undefined : tag,
+            sort: 'TRENDING',
+          });
+          const today = new Date().toISOString().slice(0, 10);
+          const allowed = items
+            .filter((item) => (!item.date || item.date <= today) && isAllowedMediaItem(item, filter))
+            .slice(0, 25);
+          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
+        } catch {
+          // Fall through to TPDB text search
+        }
+      }
+      return this.listScenes({ page: opts.page, q: tag });
+    });
+  }
+
   async listFavoriteScenes(opts: { page?: number; genre?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const g = opts.genre?.toLowerCase() || '';
+    const rawGenre = opts.genre?.trim() || '';
+    const g = rawGenre.toLowerCase();
+    const isStandardFavMode =
+      !g || ['all favorites', 'favorite performers', 'favorite studios', 'trending'].includes(g);
+    const tagFilter = isStandardFavMode ? undefined : rawGenre;
+
     const favoritesMode: 'ALL' | 'PERFORMER' | 'STUDIO' =
       g === 'favorite performers'
         ? 'PERFORMER'
@@ -223,15 +264,18 @@ export class MetadataService {
           ? 'STUDIO'
           : 'ALL';
     const sort: 'TRENDING' | 'DATE' = g === 'trending' ? 'TRENDING' : 'DATE';
-    const cacheKey = `v3:fav:scenes:${filter}:${favoritesMode}:${sort}:${opts.page ?? 1}`;
+    const cacheKey = `v4:fav:scenes:${filter}:${favoritesMode}:${sort}:${tagFilter ?? ''}:${opts.page ?? 1}`;
 
     return withEdgeCache(cacheKey, 180, async () => {
       if (this.stash.isConfigured) {
         try {
+          const tagId = tagFilter ? await this.resolveStashTagId(tagFilter) : null;
           const items = await this.stash.listScenes({
             page: opts.page,
             perPage: 50,
             favorites: favoritesMode,
+            tagId: tagId || undefined,
+            q: tagFilter && !tagId ? tagFilter : undefined,
             sort,
           });
           const today = new Date().toISOString().slice(0, 10);
@@ -240,8 +284,11 @@ export class MetadataService {
             .slice(0, 25);
           if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {
-          // Fall back to trending scenes
+          // Fall back below
         }
+      }
+      if (tagFilter) {
+        return this.listScenesByTag({ tag: tagFilter, page: opts.page });
       }
       // Graceful fallback if no favorites have been starred yet on StashDB
       if ((opts.page ?? 1) === 1) {

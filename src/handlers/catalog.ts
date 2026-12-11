@@ -50,6 +50,11 @@ export async function handleCatalog(
     return { metas };
   }
 
+  if (type === 'movie' && catalogId === 'stash-tags') {
+    const metas = await metadata.listScenesByTag({ tag: extra.genre, page });
+    return { metas };
+  }
+
   if (type === 'movie' && catalogId === 'tpdb-movies') {
     const metas = await metadata.listMovies({ page, q: extra.search });
     return { metas };

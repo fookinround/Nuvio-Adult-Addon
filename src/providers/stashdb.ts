@@ -160,6 +160,7 @@ export class StashDbClient {
     q?: string;
     studioId?: string;
     performerId?: string;
+    tagId?: string;
     sort?: 'TRENDING' | 'POPULARITY' | 'DATE';
     favorites?: 'ALL' | 'PERFORMER' | 'STUDIO';
   } = {}): Promise<NormalizedMediaItem[]> {
@@ -172,6 +173,7 @@ export class StashDbClient {
     if (opts.q) input.text = opts.q;
     if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES' };
     if (opts.performerId) input.performers = { value: [opts.performerId], modifier: 'INCLUDES' };
+    if (opts.tagId) input.tags = { value: [opts.tagId], modifier: 'INCLUDES' };
     if (opts.favorites) input.favorites = opts.favorites;
 
     const data = await this.gql<{ queryScenes: { scenes: StashSceneRaw[] } }>(
@@ -181,6 +183,23 @@ export class StashDbClient {
       { input }
     );
     return (data.queryScenes?.scenes || []).map(normalizeStashScene);
+  }
+
+  async findTagId(tagName: string): Promise<string | null> {
+    try {
+      const data = await this.gql<{ queryTags: { tags: Array<{ id: string; name: string }> } }>(
+        `query QueryTags($input: TagQueryInput!) {
+          queryTags(input: $input) { tags { id name } }
+        }`,
+        { input: { name: tagName, per_page: 5 } }
+      );
+      const tags = data.queryTags?.tags || [];
+      if (tags.length === 0) return null;
+      const exact = tags.find((t) => t.name.toLowerCase() === tagName.toLowerCase());
+      return (exact || tags[0]).id;
+    } catch {
+      return null;
+    }
   }
 
   async getScene(id: string): Promise<NormalizedMediaItem | null> {
