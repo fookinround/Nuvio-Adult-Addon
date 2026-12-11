@@ -48,7 +48,7 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
     posterShape: item.kind === 'scene' ? 'landscape' : 'poster',
     background: item.background || item.poster,
     description: item.description || `${prefix}${item.performers.map((p) => p.name).join(', ')}`,
-    releaseInfo: item.date ? item.date.slice(0, 4) : undefined,
+    releaseInfo: item.date || undefined,
     genres: [
       ...(item.site?.name ? [item.site.name] : []),
       ...item.tags.slice(0, 5),
@@ -234,8 +234,9 @@ export class MetadataService {
             favorites: favoritesMode,
             sort,
           });
+          const today = new Date().toISOString().slice(0, 10);
           const allowed = items
-            .filter((item) => isAllowedMediaItem(item, filter))
+            .filter((item) => (!item.date || item.date <= today) && isAllowedMediaItem(item, filter))
             .slice(0, 25);
           if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {

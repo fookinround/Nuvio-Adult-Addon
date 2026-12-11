@@ -42,7 +42,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       {
         type: 'movie',
         id: 'stash-fav-scenes',
-        name: 'For You (StashDB Favorites)',
+        name: 'Latest from My Favorites',
         extra: [
           { name: 'genre', isRequired: false, options: FAVORITE_SCENE_FILTERS },
           { name: 'skip', isRequired: false },
@@ -126,7 +126,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.1.0',
+    version: '1.1.1',
     name: config.addonName,
     description:
       'Adults-only Nuvio & Stremio addon with StashDB Favorites sync, ThePornDB/StashDB posters, Studio/Performer catalogs, and TorBox/Real-Debrid streaming.',
