@@ -71,25 +71,27 @@ export function decodeNzbMovieId(rawId: string): NormalizedMediaItem | null {
   }
 }
 
-export async function listIndexerMovies(
-  config: ResolvedConfig,
-  opts: { page?: number; q?: string } = {}
-): Promise<NormalizedMediaItem[]> {
-  if (!config.nzbfinderUrl || !config.nzbfinderApiKey) return [];
-
+async function fetchFeedItems(baseUrl: string, apiKey: string, opts: { page?: number; q?: string }): Promise<RawRssItem[]> {
+  if (!baseUrl || !apiKey) return [];
   const page = opts.page ?? 1;
   const offset = (page - 1) * 25;
-  const url = new URL(config.nzbfinderUrl);
+  const url = new URL(baseUrl);
   url.searchParams.set('t', 'search');
-  url.searchParams.set('cat', '6010,6040,6045'); // XXX DVD, x264, UHD
-  url.searchParams.set('apikey', config.nzbfinderApiKey);
+  url.searchParams.set('cat', '6000');
+  url.searchParams.set('apikey', apiKey);
   url.searchParams.set('limit', '45');
-  url.searchParams.set('offset', String(offset));
+  if (offset > 0) url.searchParams.set('offset', String(offset));
   if (opts.q) url.searchParams.set('q', opts.q);
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch(url.toString(), {
-      headers: { 'User-Agent': 'NuvioAdultAddon/1.0' },
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; NuvioAdultAddon/1.0)',
+        Accept: 'application/rss+xml, application/xml, text/xml',
+      },
+      signal: controller.signal,
     });
     if (!res.ok) return [];
     const xml = await res.text();
@@ -98,37 +100,54 @@ export async function listIndexerMovies(
     };
     const rawItems = parsed?.rss?.channel?.item;
     if (!rawItems) return [];
-    const items = Array.isArray(rawItems) ? rawItems : [rawItems];
-
-    const seen = new Set<string>();
-    const results: NormalizedMediaItem[] = [];
-
-    for (const item of items) {
-      const rawTitle = item.title?.trim();
-      if (!rawTitle) continue;
-      const info = parseReleaseInfo(rawTitle);
-      if (info.isJunk) continue;
-
-      const { title, date } = cleanReleaseTitle(rawTitle);
-      const key = title.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const id = toBase64Url(JSON.stringify({ t: title, d: date }));
-      results.push({
-        id,
-        source: 'nzb',
-        kind: 'movie',
-        title,
-        date,
-        description: `${rawTitle}\nDirect Usenet release (${info.resolution}) — guaranteed NZBFinder source.`,
-        performers: [],
-        tags: ['Adult Movie', info.resolution, 'NZBFinder'],
-      });
-    }
-
-    return results;
+    return Array.isArray(rawItems) ? rawItems : [rawItems];
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+export async function listIndexerMovies(
+  config: ResolvedConfig,
+  opts: { page?: number; q?: string } = {}
+): Promise<NormalizedMediaItem[]> {
+  const [nzbfItems, tmItems] = await Promise.all([
+    fetchFeedItems(config.nzbfinderUrl, config.nzbfinderApiKey, opts),
+    fetchFeedItems(config.treasuremapsUrl, config.treasuremapsApiKey, opts),
+  ]);
+
+  const combined: Array<{ item: RawRssItem; source: string }> = [
+    ...nzbfItems.map((item) => ({ item, source: 'NZBFinder' })),
+    ...tmItems.map((item) => ({ item, source: 'Treasure Maps' })),
+  ];
+
+  const seen = new Set<string>();
+  const results: NormalizedMediaItem[] = [];
+
+  for (const { item, source } of combined) {
+    const rawTitle = item.title?.trim();
+    if (!rawTitle) continue;
+    const info = parseReleaseInfo(rawTitle);
+    if (info.isJunk) continue;
+
+    const { title, date } = cleanReleaseTitle(rawTitle);
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const id = toBase64Url(JSON.stringify({ t: title, d: date }));
+    results.push({
+      id,
+      source: 'nzb',
+      kind: 'movie',
+      title,
+      date,
+      description: `${rawTitle}\nDirect Usenet release (${info.resolution}) — guaranteed ${source} source.`,
+      performers: [],
+      tags: ['Adult Movie', info.resolution, source],
+    });
+  }
+
+  return results;
 }
