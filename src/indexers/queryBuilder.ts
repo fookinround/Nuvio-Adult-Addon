@@ -166,7 +166,17 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
       pushTo(wave1, `${shortDate} ${primaryPerformer}`);
     }
 
-    // Wave 2: Broader cross-referenced fallbacks
+    // Wave 2: Broader cross-referenced & archive fallbacks
+    const year = item.date?.slice(0, 4);
+    const releaseMs = item.date ? Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`) : NaN;
+    const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
+
+    if (isArchiveScene && primaryPerformer && year) {
+      pushTo(wave2, `${primaryPerformer} ${year}`);
+    }
+    if (isArchiveScene && primaryPerformer && shortTitle) {
+      pushTo(wave2, `${primaryPerformer} ${shortTitle}`);
+    }
     if (primaryPerformer) {
       pushTo(wave2, primaryPerformer);
     }
@@ -203,7 +213,7 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
 
   return {
     wave1: wave1.slice(0, 3),
-    wave2: wave2.slice(0, 4),
+    wave2: wave2.slice(0, 5),
   };
 }
 

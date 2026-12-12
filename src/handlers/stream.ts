@@ -99,7 +99,7 @@ export async function handleStream(
     return batches.flat();
   };
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v6:search:${id}`, 300, async () => {
+  const allResults = await withEdgeCache<IndexerResult[]>(`v7:search:${id}`, 300, async () => {
     const collected = await runQueriesInParallel(wave1);
 
     const instantHits = collected.filter((r) => r.protocol === 'easynews' && r.matchScore >= 50).length;

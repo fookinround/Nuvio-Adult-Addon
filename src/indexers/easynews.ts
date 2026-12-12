@@ -60,13 +60,17 @@ export async function searchEasynews(opts: {
   const cleanQ = normalizeEasynewsQuery(opts.query);
   if (cleanQ.length < 3) return [];
 
+  // Recent scenes (<= 12 months) benefit from newest-first (dtime); archive scenes (2012-2024) need relevance sort
+  const releaseMs = opts.mediaItem.date ? Date.parse(`${opts.mediaItem.date.slice(0, 10)}T00:00:00Z`) : NaN;
+  const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
+
   const url = new URL('https://members.easynews.com/2.0/search/solr-search/');
   url.searchParams.set('fly', '2');
   url.searchParams.set('gps', cleanQ);
   url.searchParams.set('fex', 'mp4,mkv,mov,avi,webm');
   url.searchParams.set('st', 'adv');
   url.searchParams.set('sb', '1');
-  url.searchParams.set('s1', 'dtime');
+  url.searchParams.set('s1', isArchiveScene ? 'relevance' : 'dtime');
   url.searchParams.set('s1d', '-');
   url.searchParams.set('pby', '60');
   url.searchParams.set('pno', '1');

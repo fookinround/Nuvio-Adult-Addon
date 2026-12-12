@@ -112,7 +112,21 @@ export async function searchKnaben(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7000);
 
+  const releaseMs = mediaItem.date ? Date.parse(`${mediaItem.date.slice(0, 10)}T00:00:00Z`) : NaN;
+  const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
+
   try {
+    const body: Record<string, unknown> = {
+      query: cleanQ,
+      size: 60,
+      categories: [5000000], // XXX
+      hide_unsafe: false,
+    };
+    if (!isArchiveScene) {
+      body.order_by = 'seeders';
+      body.order_direction = 'desc';
+    }
+
     const res = await fetch('https://api.knaben.org/v1', {
       method: 'POST',
       headers: {
@@ -120,14 +134,7 @@ export async function searchKnaben(
         Accept: 'application/json',
         'User-Agent': 'NuvioAdultAddon/1.0',
       },
-      body: JSON.stringify({
-        query: cleanQ,
-        size: 30,
-        categories: [5000000], // XXX
-        order_by: 'seeders',
-        order_direction: 'desc',
-        hide_unsafe: false,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
     if (!res.ok) return [];
