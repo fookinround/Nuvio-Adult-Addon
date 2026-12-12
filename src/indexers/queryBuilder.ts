@@ -15,8 +15,12 @@ const MIN_RES_RANK: Record<ResolvedConfig['minResolution'], number> = {
   '2160p': 4,
 };
 
+function foldDiacritics(str: string): string {
+  return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
 function cleanToken(str: string): string {
-  return str
+  return foldDiacritics(str)
     .toLowerCase()
     .replace(/['’`]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
@@ -30,12 +34,27 @@ function tokenize(str: string): string[] {
 }
 
 function compactAlphaNum(str: string): string {
-  return str.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return foldDiacritics(str).toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
 function compactStudioName(studio: string): string {
-  return studio.replace(/['’`]/g, '').replace(/[^a-zA-Z0-9]+/g, '').trim();
+  return foldDiacritics(studio).replace(/['’`]/g, '').replace(/[^a-zA-Z0-9]+/g, '').trim();
 }
+
+const STUDIO_ABBREVIATIONS: Record<string, string[]> = {
+  '50plusmilfs': ['pml', '50plusmilf'],
+  '60plusmilfs': ['60plusmilf'],
+  '40somethingmag': ['40something'],
+  myfriendshotmom: ['mfhm', 'myfh'],
+  myfirstsexteacher: ['mfst'],
+  naughtyamerica: ['na'],
+  realitykings: ['rk'],
+  brazzersexxtra: ['brazzers', 'bz'],
+  brazzers: ['bz'],
+  auntjudysxxx: ['auntjudys'],
+  momsbangteens: ['mbt'],
+  momsteachsex: ['mts'],
+};
 
 function shortTitleWords(title: string, performer?: string): string {
   const perfTokens = new Set(performer ? tokenize(performer) : []);
@@ -51,25 +70,31 @@ function isFemale(gender?: string): boolean {
   return g === 'FEMALE' || g === 'F' || g === 'WOMAN';
 }
 
-function pickPrimaryPerformerObj(item: NormalizedMediaItem) {
-  return item.performers.find((p) => isFemale(p.gender)) || item.performers[0];
+function getFemalePerformers(item: NormalizedMediaItem) {
+  const females = item.performers.filter((p) => isFemale(p.gender));
+  return females.length > 0 ? females : item.performers;
 }
 
-function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
-  const perf = pickPrimaryPerformerObj(item);
-  if (!perf) return undefined;
+function pickBestNameForPerformer(
+  perf: NormalizedMediaItem['performers'][number],
+  title: string
+): string {
+  // 1. StashDB scene-specific credit (`as`) is the highest-accuracy name for that exact release
+  if (perf.creditedAs && perf.creditedAs.trim().length >= 3) {
+    return foldDiacritics(perf.creditedAs.trim());
+  }
 
-  const normTitle = cleanToken(item.title);
-  // If one of the performer's StashDB aliases appears directly in the scene title (e.g. "Pixel Pixie" for "Charice Pixel Pixie"), prefer it
+  const normTitle = cleanToken(title);
+  // 2. If a known alias appears directly in the scene title (e.g. "Pixel Pixie" for "Charice Pixel Pixie"), prefer it
   const aliases = (perf.aliases || [])
-    .map((a) => a.trim())
+    .map((a) => foldDiacritics(a.trim()))
     .filter((a) => a.length >= 3);
   const aliasInTitle = aliases.find((a) => normTitle.includes(cleanToken(a)));
   if (aliasInTitle) return aliasInTitle;
 
-  const name = perf.name.trim();
+  const name = foldDiacritics(perf.name.trim());
   const words = name.split(/\s+/);
-  // For 3+ word StashDB names (e.g. "Charice Pixel Pixie"), check if the last 2 words appear in the title
+  // 3. For 3+ word StashDB names, check if the last 2 words appear in the title
   if (words.length >= 3) {
     const lastTwo = words.slice(-2).join(' ');
     if (normTitle.includes(cleanToken(lastTwo))) return lastTwo;
@@ -78,70 +103,113 @@ function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
   return name;
 }
 
+function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
+  const perf = getFemalePerformers(item)[0];
+  return perf ? pickBestNameForPerformer(perf, item.title) : undefined;
+}
+
+export interface SearchQueryWaves {
+  wave1: string[];
+  wave2: string[];
+}
+
 /**
- * Generates up to 5 tiered search queries tailored for real-world adult Usenet & torrent naming:
- * e.g. `AuntJudysXXX.26.12.04.Dee.Williams.XXX.1080p.MP4-WRB`
- * or `GrandMams.26.12.05.Sarah.Nowakova.Solo.XXX.2160p` (alias-credited releases)
+ * Generates a two-wave search plan tailored for real-world adult Usenet & torrent naming:
+ * - Wave 1 (run in parallel): high-precision Studio+Performer, Studio+Date, Date+Performer
+ * - Wave 2 (fallback if Wave 1 lacks instant/strong hits): broad Performer/Canonical/Co-star, Parent Network, Studio+Title
  */
-export function buildSearchQueries(item: NormalizedMediaItem): string[] {
-  const queries: string[] = [];
-  const pushUnique = (q: string) => {
-    const trimmed = q.replace(/\s+/g, ' ').trim();
-    if (trimmed.length >= 3 && !queries.includes(trimmed)) {
-      queries.push(trimmed);
+export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWaves {
+  const wave1: string[] = [];
+  const wave2: string[] = [];
+  const seen = new Set<string>();
+
+  const pushTo = (target: string[], q: string) => {
+    const trimmed = foldDiacritics(q).replace(/\s+/g, ' ').trim();
+    const key = trimmed.toLowerCase();
+    if (trimmed.length >= 3 && !seen.has(key)) {
+      seen.add(key);
+      target.push(trimmed);
     }
   };
 
   // JAV: code is the gold-standard identifier (e.g. SSIS-123)
   if (item.kind === 'jav' && item.code) {
-    pushUnique(item.code);
+    pushTo(wave1, item.code);
     const compact = item.code.replace(/[^a-zA-Z0-9]/g, '');
-    if (compact !== item.code) pushUnique(compact);
+    if (compact !== item.code) pushTo(wave1, compact);
   }
 
   const rawStudio = item.site?.name?.trim();
   const studioCompact = rawStudio ? compactStudioName(rawStudio) : undefined;
-  const primaryPerformer = pickPrimaryPerformer(item);
+  const rawNetwork = item.site?.network?.trim();
+  const networkCompact = rawNetwork ? compactStudioName(rawNetwork) : undefined;
+
+  const females = getFemalePerformers(item);
+  const leadPerf = females[0];
+  const secondPerf = females[1];
+  const primaryPerformer = leadPerf ? pickBestNameForPerformer(leadPerf, item.title) : undefined;
+  const canonicalPerformer = leadPerf ? foldDiacritics(leadPerf.name.trim()) : undefined;
+  const secondPerformer = secondPerf ? pickBestNameForPerformer(secondPerf, item.title) : undefined;
+
   const shortDate = item.date ? item.date.slice(2).replace(/-/g, '.') : undefined; // YY.MM.DD
   const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
-    // Tier 1: Concatenated Studio + Female Performer (matches even with date drift)
+    // Wave 1: High-precision complementary queries run in parallel
     if (studioCompact && primaryPerformer) {
-      pushUnique(`${studioCompact} ${primaryPerformer}`);
+      pushTo(wave1, `${studioCompact} ${primaryPerformer}`);
     }
-
-    // Tier 2: Concatenated Studio + Date (matches even when the studio credits a different performer alias!)
     if (studioCompact && shortDate) {
-      pushUnique(`${studioCompact} ${shortDate}`);
+      pushTo(wave1, `${studioCompact} ${shortDate}`);
     }
-
-    // Tier 3: Date + Female Performer (matches even when network/sub-site name differs)
     if (shortDate && primaryPerformer) {
-      pushUnique(`${shortDate} ${primaryPerformer}`);
+      pushTo(wave1, `${shortDate} ${primaryPerformer}`);
     }
 
-    // Tier 4: Female Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
+    // Wave 2: Broader cross-referenced fallbacks
     if (primaryPerformer) {
-      pushUnique(primaryPerformer);
+      pushTo(wave2, primaryPerformer);
     }
-
-    // Tier 5: Compact Studio + Short Title (fallback when performer is missing or title-based release)
+    if (
+      canonicalPerformer &&
+      primaryPerformer &&
+      canonicalPerformer.toLowerCase() !== primaryPerformer.toLowerCase()
+    ) {
+      pushTo(wave2, studioCompact ? `${studioCompact} ${canonicalPerformer}` : canonicalPerformer);
+    }
+    if (
+      networkCompact &&
+      networkCompact.toLowerCase() !== (studioCompact || '').toLowerCase() &&
+      primaryPerformer
+    ) {
+      pushTo(wave2, `${networkCompact} ${primaryPerformer}`);
+    }
+    if (secondPerformer) {
+      pushTo(wave2, studioCompact ? `${studioCompact} ${secondPerformer}` : secondPerformer);
+    }
     if (studioCompact && shortTitle) {
-      pushUnique(`${studioCompact} ${shortTitle}`);
+      pushTo(wave2, `${studioCompact} ${shortTitle}`);
     } else if (shortTitle) {
-      pushUnique(shortTitle);
+      pushTo(wave2, shortTitle);
     }
   } else {
     // Movies & JAV fallback
     const year = item.date?.slice(0, 4);
-    if (shortTitle && year) pushUnique(`${shortTitle} ${year}`);
-    if (studioCompact && shortTitle) pushUnique(`${studioCompact} ${shortTitle}`);
-    if (primaryPerformer && shortTitle) pushUnique(`${primaryPerformer} ${shortTitle}`);
-    if (item.title) pushUnique(item.title);
+    if (shortTitle && year) pushTo(wave1, `${shortTitle} ${year}`);
+    if (studioCompact && shortTitle) pushTo(wave1, `${studioCompact} ${shortTitle}`);
+    if (primaryPerformer && shortTitle) pushTo(wave2, `${primaryPerformer} ${shortTitle}`);
+    if (item.title) pushTo(wave2, item.title);
   }
 
-  return queries.slice(0, 5);
+  return {
+    wave1: wave1.slice(0, 3),
+    wave2: wave2.slice(0, 4),
+  };
+}
+
+export function buildSearchQueries(item: NormalizedMediaItem): string[] {
+  const { wave1, wave2 } = buildSearchQueryWaves(item);
+  return [...wave1, ...wave2];
 }
 
 export function parseReleaseInfo(title: string): {
@@ -203,6 +271,7 @@ function extractReleaseDateMs(releaseTitle: string): number | null {
  */
 export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem): number {
   const normRelease = cleanToken(releaseTitle);
+  const releaseTokens = new Set(tokenize(releaseTitle));
   const releaseCompact = compactAlphaNum(releaseTitle);
   let score = 0;
 
@@ -214,18 +283,34 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
 
-  // Studio name match (full compact match or stripped of trailing xxx/com)
+  // Studio / Parent Network / Studio Abbreviation match
+  let studioMatched = false;
   if (item.site?.name) {
     const studioCompact = compactAlphaNum(item.site.name);
     const studioBase = studioCompact.replace(/(xxx|com|net|tv)$/, '');
+    const abbrevs = STUDIO_ABBREVIATIONS[studioCompact] || [];
     if (studioCompact.length >= 3 && releaseCompact.includes(studioCompact)) {
       score += 30;
+      studioMatched = true;
     } else if (studioBase.length >= 4 && releaseCompact.includes(studioBase)) {
+      score += 22;
+      studioMatched = true;
+    } else if (abbrevs.some((ab) => releaseTokens.has(ab) || (ab.length >= 4 && releaseCompact.includes(ab)))) {
       score += 20;
+      studioMatched = true;
+    }
+  }
+  if (!studioMatched && item.site?.network) {
+    const netCompact = compactAlphaNum(item.site.network);
+    const netBase = netCompact.replace(/(network|mediagroup|group|xxx|com|net|tv)$/, '');
+    if (netCompact.length >= 4 && releaseCompact.includes(netCompact)) {
+      score += 20;
+    } else if (netBase.length >= 4 && releaseCompact.includes(netBase)) {
+      score += 18;
     }
   }
 
-  // Date match (exact day = +35, within ±3 days = +25 to handle Usenet/torrent rip lag)
+  // Date match (exact day = +35, ±3 days = +25, ±7 days = +15 to handle rip/upload lag)
   if (item.date && item.date.length >= 10) {
     const targetMs = Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`);
     const relMs = extractReleaseDateMs(releaseTitle);
@@ -233,16 +318,20 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
       const diffDays = Math.abs(relMs - targetMs) / (1000 * 60 * 60 * 24);
       if (diffDays === 0) score += 35;
       else if (diffDays <= 3) score += 25;
+      else if (diffDays <= 7) score += 15;
     }
   }
 
-  // Performer match: strongly weight female lead performer(s) over male co-stars (including aliases)
+  // Performer match: strongly weight female lead performer(s) over male co-stars (including creditedAs & aliases)
   let femaleHits = 0;
   let otherHits = 0;
   for (const performer of item.performers) {
-    const candidateNames = [performer.name, ...(performer.aliases || [])].filter(
-      (n) => n && n.trim().length >= 3
-    );
+    const candidateNames = [
+      performer.creditedAs,
+      performer.name,
+      ...(performer.aliases || []),
+    ].filter((n): n is string => Boolean(n && n.trim().length >= 3));
+
     const matched = candidateNames.some((cand) => {
       const pTokens = tokenize(cand);
       if (pTokens.length === 0) return false;

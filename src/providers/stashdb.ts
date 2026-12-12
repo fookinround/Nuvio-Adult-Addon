@@ -37,8 +37,14 @@ interface StashSceneRaw {
   code?: string;
   images?: StashImage[];
   studio?: StashStudioRaw | null;
-  performers?: Array<{ performer: StashPerformerRaw }>;
+  performers?: Array<{ as?: string | null; performer: StashPerformerRaw }>;
   tags?: Array<{ name: string }>;
+}
+
+function cleanNetworkName(name?: string | null): string | undefined {
+  if (!name) return undefined;
+  const cleaned = name.replace(/\s*\(network\)\s*$/i, '').trim();
+  return cleaned || undefined;
 }
 
 function normalizeStashStudio(raw?: StashStudioRaw | null): NormalizedSite | undefined {
@@ -48,17 +54,25 @@ function normalizeStashStudio(raw?: StashStudioRaw | null): NormalizedSite | und
     source: 'stash',
     name: raw.name,
     logo: raw.images?.[0]?.url,
-    network: raw.parent?.name,
+    network: cleanNetworkName(raw.parent?.name),
   };
 }
 
-function normalizeStashPerformer(raw: StashPerformerRaw): NormalizedPerformer {
+function normalizeStashPerformer(
+  raw: StashPerformerRaw,
+  creditedAs?: string | null
+): NormalizedPerformer {
+  const cleanAs = creditedAs?.trim() || undefined;
+  const aliases = Array.from(
+    new Set([...(cleanAs ? [cleanAs] : []), ...(raw.aliases || [])].map((a) => a.trim()).filter(Boolean))
+  );
   return {
     id: raw.id,
     source: 'stash',
     name: raw.name,
+    creditedAs: cleanAs,
     image: raw.images?.[0]?.url,
-    aliases: raw.aliases,
+    aliases: aliases.length ? aliases : undefined,
     gender: raw.gender,
     country: raw.country,
     birthYear: raw.birth_date ? raw.birth_date.slice(0, 4) : undefined,
@@ -79,7 +93,7 @@ function normalizeStashScene(raw: StashSceneRaw): NormalizedMediaItem {
     poster,
     background,
     site: normalizeStashStudio(raw.studio),
-    performers: (raw.performers || []).map((p) => normalizeStashPerformer(p.performer)),
+    performers: (raw.performers || []).map((p) => normalizeStashPerformer(p.performer, p.as)),
     tags: (raw.tags || []).map((t) => t.name),
     code: raw.code || undefined,
   };
@@ -94,7 +108,7 @@ const SCENE_FIELDS = `
   code
   images { url width height }
   studio { id name images { url } parent { name } }
-  performers { performer { id name aliases gender country birth_date images { url } } }
+  performers { as performer { id name aliases gender country birth_date images { url } } }
   tags { name }
 `;
 
@@ -239,7 +253,7 @@ export class StashDbClient {
       }`,
       { input }
     );
-    return (data.queryPerformers?.performers || []).map(normalizeStashPerformer);
+    return (data.queryPerformers?.performers || []).map((p) => normalizeStashPerformer(p));
   }
 
   async getPerformer(id: string): Promise<NormalizedPerformer | null> {

@@ -4,7 +4,7 @@ import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { searchProwlarr } from '../indexers/prowlarr';
 import {
-  buildSearchQueries,
+  buildSearchQueryWaves,
   formatBytes,
   rankAndFilterResults,
 } from '../indexers/queryBuilder';
@@ -38,8 +38,8 @@ export async function handleStream(
     return { streams: [] };
   }
 
-  const queries = buildSearchQueries(mediaItem);
-  if (queries.length === 0) {
+  const { wave1, wave2 } = buildSearchQueryWaves(mediaItem);
+  if (wave1.length === 0 && wave2.length === 0) {
     return { streams: [] };
   }
 
@@ -63,15 +63,12 @@ export async function handleStream(
     config.enableEasynews && config.easynewsUsername && config.easynewsPassword
   );
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v5:search:${id}`, 300, async () => {
-    const collected: IndexerResult[] = [];
-
-    for (let i = 0; i < queries.length; i++) {
-      const q = queries[i];
-      const tasks: Array<Promise<IndexerResult[]>> = newznabIndexers.map((idx) =>
-        searchNewznab(idx, q, mediaItem)
-      );
-
+  const runQueriesInParallel = async (queries: string[]): Promise<IndexerResult[]> => {
+    const tasks: Array<Promise<IndexerResult[]>> = [];
+    for (const q of queries) {
+      for (const idx of newznabIndexers) {
+        tasks.push(searchNewznab(idx, q, mediaItem));
+      }
       if (useEasynews) {
         tasks.push(
           searchEasynews({
@@ -82,12 +79,10 @@ export async function handleStream(
           })
         );
       }
-
       if (config.enableTorrents) {
         tasks.push(searchApibay(q, mediaItem));
         tasks.push(searchKnaben(q, mediaItem));
       }
-
       if (config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey) {
         tasks.push(
           searchProwlarr({
@@ -99,15 +94,20 @@ export async function handleStream(
           })
         );
       }
+    }
+    const batches = await Promise.all(tasks);
+    return batches.flat();
+  };
 
-      const batch = await Promise.all(tasks);
-      for (const list of batch) {
-        collected.push(...list);
-      }
+  const allResults = await withEdgeCache<IndexerResult[]>(`v6:search:${id}`, 300, async () => {
+    const collected = await runQueriesInParallel(wave1);
 
-      // If Tier 1 already returned >= 5 strong matches, skip broader fallback queries
-      const strongHits = collected.filter((r) => r.matchScore >= 55).length;
-      if (strongHits >= 5) break;
+    const instantHits = collected.filter((r) => r.protocol === 'easynews' && r.matchScore >= 50).length;
+    const strongHits = collected.filter((r) => r.matchScore >= 55).length;
+
+    if (wave2.length > 0 && instantHits < 3 && strongHits < 6) {
+      const fallback = await runQueriesInParallel(wave2);
+      collected.push(...fallback);
     }
 
     return collected;

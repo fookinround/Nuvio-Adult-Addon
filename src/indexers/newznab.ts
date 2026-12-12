@@ -98,10 +98,13 @@ export async function searchNewznab(
 ): Promise<IndexerResult[]> {
   if (!indexer.baseUrl || !indexer.apiKey) return [];
 
+  const cleanQ = query.replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (cleanQ.length < 3) return [];
+
   const url = new URL(indexer.baseUrl);
   url.searchParams.set('t', 'search');
   url.searchParams.set('cat', indexer.categories || '6000');
-  url.searchParams.set('q', query);
+  url.searchParams.set('q', cleanQ);
   url.searchParams.set('apikey', indexer.apiKey);
   url.searchParams.set('limit', String(indexer.limit ?? 35));
 

@@ -3,6 +3,7 @@ import { resolveConfig } from '../src/config/env';
 import { parseNewznabXml } from '../src/indexers/newznab';
 import {
   buildSearchQueries,
+  buildSearchQueryWaves,
   parseReleaseInfo,
   rankAndFilterResults,
   scoreCandidate,
@@ -164,4 +165,68 @@ describe('queryBuilder', () => {
     expect(md5Hex('abc')).toBe('900150983cd24fb0d6963f7d28e17f72');
     expect(md5Hex('message digest')).toBe('f96b697d7cb7938d525a2f31aaf161d0');
   });
+
+  it('prioritizes StashDB creditedAs names, folds diacritics, and scores studio abbreviations + ±7d lag', () => {
+    const aliasScene: NormalizedMediaItem = {
+      id: 'gm-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Horny granny orgasms hard',
+      date: '2026-12-05',
+      site: { id: 's-gm', source: 'stash', name: 'Grandmams', network: 'Adult Prime' },
+      performers: [
+        {
+          id: 'p-st',
+          source: 'stash',
+          name: 'Sporting Terry',
+          creditedAs: 'Sarah Nowakova',
+          aliases: ['Sarah Nowakova'],
+          gender: 'FEMALE',
+        },
+      ],
+      tags: [],
+    };
+    const waves = buildSearchQueryWaves(aliasScene);
+    expect(waves.wave1).toEqual([
+      'Grandmams Sarah Nowakova',
+      'Grandmams 26.12.05',
+      '26.12.05 Sarah Nowakova',
+    ]);
+    expect(waves.wave2).toContain('Grandmams Sporting Terry');
+    expect(
+      scoreCandidate('GrandMams.26.12.05.Sarah.Nowakova.Solo.XXX.2160p', aliasScene)
+    ).toBeGreaterThanOrEqual(80);
+
+    const pmlScene: NormalizedMediaItem = {
+      id: 'pml-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Chloé Surreal & Pixel Pixie',
+      date: '2026-10-09',
+      site: { id: 's-50', source: 'stash', name: '50 Plus MILFs', network: 'The Score Group' },
+      performers: [
+        {
+          id: 'p-pp',
+          source: 'stash',
+          name: 'Charice Pixel Pixie',
+          creditedAs: 'Pixel Pixie',
+          gender: 'FEMALE',
+        },
+        {
+          id: 'p-cs',
+          source: 'stash',
+          name: 'Chloé Surreal',
+          gender: 'FEMALE',
+        },
+      ],
+      tags: [],
+    };
+    const pmlWaves = buildSearchQueryWaves(pmlScene);
+    expect(pmlWaves.wave2).toContain('50PlusMILFs Chloe Surreal');
+    // Matches studio abbrev 'pml' (+20), ±5 day lag (+15), female performer (+25) => 60 >= 40
+    expect(scoreCandidate('pml.26.10.14.pixel.pixie.hardcore.1080p', pmlScene)).toBeGreaterThanOrEqual(60);
+    // Diacritic folding: Chloe matches Chloé
+    expect(scoreCandidate('50PlusMILFs.26.10.09.Chloe.Surreal.1080p', pmlScene)).toBeGreaterThanOrEqual(80);
+  });
 });
+

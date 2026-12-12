@@ -66,9 +66,9 @@ export async function searchEasynews(opts: {
   url.searchParams.set('fex', 'mp4,mkv,mov,avi,webm');
   url.searchParams.set('st', 'adv');
   url.searchParams.set('sb', '1');
-  url.searchParams.set('s1', 'dsize');
+  url.searchParams.set('s1', 'dtime');
   url.searchParams.set('s1d', '-');
-  url.searchParams.set('pby', '30');
+  url.searchParams.set('pby', '60');
   url.searchParams.set('pno', '1');
   url.searchParams.set('safeO', '0'); // Disable safe search for adult scenes
   url.searchParams.set('u', '1');

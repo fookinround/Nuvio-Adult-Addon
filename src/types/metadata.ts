@@ -6,6 +6,7 @@ export interface NormalizedPerformer {
   id: string;
   source: MetadataSource;
   name: string;
+  creditedAs?: string;
   image?: string;
   bio?: string;
   aliases?: string[];
