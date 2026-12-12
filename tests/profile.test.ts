@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isAllowedMediaItem, tasteBoostScore } from '../src/providers/filters';
 import {
   cleanSceneTitle,
+  frameHeroBackdropUrl,
   frameStudioLogoUrl,
   mediaItemToMetaDetail,
   mediaItemToMetaPreview,
@@ -12,6 +13,8 @@ import {
   buildStashFilename,
   emptyTasteProfile,
   getTopPreferenceTags,
+  getTopWatchedPerformerIds,
+  getTopWatchedStudioIds,
 } from '../src/utils/profile';
 
 const baseScene: NormalizedMediaItem = {
@@ -31,7 +34,7 @@ const baseScene: NormalizedMediaItem = {
 };
 
 describe('60-preference polish: titles, logos, cast, filters & KV profile', () => {
-  it('cleans noisy episode/site codes from titles and frames studio logos on pure black 16:9', () => {
+  it('cleans noisy episode/site codes from titles and frames studio logos & hero backdrops on pure black', () => {
     expect(cleanSceneTitle('Stepsis Claims She Has Willpower - S43:E2')).toBe(
       'Stepsis Claims She Has Willpower'
     );
@@ -39,6 +42,14 @@ describe('60-preference polish: titles, logos, cast, filters & KV profile', () =
     const framed = frameStudioLogoUrl('https://stashdb.org/images/logo-1');
     expect(framed).toContain('wsrv.nl');
     expect(framed).toContain('w=800&h=450&fit=contain&cbg=000000&output=png');
+
+    const hero = frameHeroBackdropUrl('https://stashdb.org/images/scene.jpg');
+    expect(hero).toContain('wsrv.nl');
+    expect(hero).toContain('w=1600&h=640&fit=contain&cbg=000000&output=webp');
+
+    const preview = mediaItemToMetaPreview(baseScene);
+    expect(preview.poster).toBe('https://stashdb.org/images/scene.jpg');
+    expect(preview.background).toBe(hero);
   });
 
   it('includes female performers only in Cast, app_extras.cast headshots, and scene description', () => {
@@ -63,7 +74,7 @@ describe('60-preference polish: titles, logos, cast, filters & KV profile', () =
     expect(tasteBoostScore(baseScene)).toBeGreaterThanOrEqual(35);
   });
 
-  it('logs plays into Recently Watched (bump to #1), tag weights, and Stash-ready Backup Queue', () => {
+  it('logs plays into Recently Watched, watched studios/performers, tag weights, and Backup Queue', () => {
     let profile = emptyTasteProfile();
     profile = applyScenePlayToProfile(profile, {
       sceneId: 'stash:scene:sc-100',
@@ -77,6 +88,8 @@ describe('60-preference polish: titles, logos, cast, filters & KV profile', () =
     expect(profile.watchedIds).toContain('stash:scene:sc-100');
     expect(getTopPreferenceTags(profile, 3)).toContain('MILF');
     expect(getTopPreferenceTags(profile, 3)).not.toContain('Hardcore');
+    expect(getTopWatchedStudioIds(profile)).toEqual(['s1']);
+    expect(getTopWatchedPerformerIds(profile)).toEqual(['p1']);
     expect(buildStashFilename(baseScene)).toBe(
       '50 Plus MILFs - 2026-12-05 - Diana Douglas - Stepsis Claims She Has Willpower - S43E2.mp4'
     );

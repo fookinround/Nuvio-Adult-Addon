@@ -8,7 +8,12 @@ import type {
 } from '../types/metadata';
 import type { MetaDetail, MetaLink, MetaPreview, VideoEpisode } from '../types/stremio';
 import { withEdgeCache } from '../utils/cache';
-import { getTopPreferenceTags, type TasteProfile } from '../utils/profile';
+import {
+  getTopPreferenceTags,
+  getTopWatchedPerformerIds,
+  getTopWatchedStudioIds,
+  type TasteProfile,
+} from '../utils/profile';
 import {
   isAllowedMediaItem,
   isAllowedPerformer,
@@ -77,6 +82,18 @@ export function frameStudioLogoUrl(logoUrl?: string): string | undefined {
   return `https://wsrv.nl/?url=${enc}&w=800&h=450&fit=contain&cbg=000000&output=png&default=${enc}`;
 }
 
+/**
+ * Frames any scene/performer backdrop into an ultra-wide 1600x640 (2.5:1) WebP on pure black (#000000)
+ * using fit=contain so Nuvio's iPad Home Hero (which crops to ~2.5:1 with TopCenter alignment
+ * and 1.14x parallax zoom) shows the entire scene cleanly instead of cropping into tops of heads.
+ */
+export function frameHeroBackdropUrl(imageUrl?: string): string | undefined {
+  if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) return imageUrl;
+  if (imageUrl.includes('wsrv.nl/')) return imageUrl;
+  const enc = encodeURIComponent(imageUrl);
+  return `https://wsrv.nl/?url=${enc}&w=1600&h=640&fit=contain&cbg=000000&output=webp&q=85&default=${enc}`;
+}
+
 function femaleOnlyPerformers(performers: NormalizedPerformer[]): NormalizedPerformer[] {
   const females = performers.filter((p) => !p.gender || isFemaleGender(p.gender));
   return females;
@@ -116,7 +133,7 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
     name: title,
     poster: item.poster,
     posterShape: 'landscape',
-    background: item.background || item.poster,
+    background: frameHeroBackdropUrl(item.background || item.poster),
     description: summaryParts.join(' • ') || item.description,
     releaseInfo: item.date || undefined,
     genres: [
@@ -226,7 +243,7 @@ export function performerToMetaPreview(p: NormalizedPerformer): MetaPreview {
     name: p.name,
     poster: p.image,
     posterShape: 'poster',
-    background: p.image,
+    background: frameHeroBackdropUrl(p.image),
     description: p.bio || (p.aliases?.length ? `Also known as: ${p.aliases.join(', ')}` : undefined),
     releaseInfo: p.birthYear,
     genres: [p.gender, p.country].filter((v): v is string => Boolean(v)),
@@ -268,7 +285,7 @@ export function siteToMetaDetail(s: NormalizedSite, scenes: NormalizedMediaItem[
   const preview = siteToMetaPreview(s);
   return {
     ...preview,
-    background: scenes[0]?.background || scenes[0]?.poster || preview.poster,
+    background: frameHeroBackdropUrl(scenes[0]?.background || scenes[0]?.poster) || preview.poster,
     videos: scenesToEpisodes(scenes),
   };
 }
@@ -327,83 +344,168 @@ export class MetadataService {
 
   async listRecommendedScenes(opts: { profile: TasteProfile; page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
+    const page = opts.page ?? 1;
     const watchedSet = new Set(opts.profile.watchedIds);
-    const topTags = getTopPreferenceTags(opts.profile, 4);
-    const tagSig = topTags.join(',').toLowerCase() || 'seed';
-    const cacheKey = `v1:rec:scenes:${filter}:${tagSig}:${opts.page ?? 1}`;
+    const watchedStudioIds = getTopWatchedStudioIds(opts.profile, 2);
+    const watchedPerformerIds = getTopWatchedPerformerIds(opts.profile, 2);
+    const topTags = getTopPreferenceTags(opts.profile, 6);
 
-    const candidates = await withEdgeCache<NormalizedMediaItem[]>(cacheKey, 10800, async () => {
-      if (!this.stash.isConfigured) return [];
-      try {
-        let seedTags = topTags;
-        // If user has no play history yet, seed tags from their StashDB Favorite scenes
-        if (seedTags.length === 0) {
-          const favs = await this.stash.listScenes({
-            page: 1,
-            perPage: 25,
-            favorites: 'ALL',
-            sort: 'DATE',
-          });
-          const counts = new Map<string, number>();
-          for (const s of favs) {
-            for (const t of s.tags) {
-              const lower = t.toLowerCase();
-              if (['hardcore', 'vaginal', 'caucasian', 'shaved', 'blowjob', 'straight'].includes(lower)) {
-                continue;
-              }
-              counts.set(t, (counts.get(t) ?? 0) + 1);
-            }
-          }
-          seedTags = [...counts.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 3)
-            .map(([t]) => t);
-        }
-        if (seedTags.length === 0) seedTags = ['MILF', 'Mature'];
+    const histSig = [
+      watchedStudioIds.join(','),
+      watchedPerformerIds.join(','),
+      topTags.slice(0, 4).join(',').toLowerCase(),
+    ].join('|');
+    const cacheKey = `v2:rec:scenes:${filter}:${histSig || 'favs'}:${page}`;
 
-        // Query StashDB for each of the top 2 tags in parallel to discover new studios & performers
-        const tagIds = (
-          await Promise.all(seedTags.slice(0, 2).map((t) => this.resolveStashTagId(t)))
-        ).filter((id): id is string => Boolean(id));
-
-        if (tagIds.length > 0) {
-          const lists = await Promise.all(
-            tagIds.map((tagId) =>
-              this.stash.listScenes({
-                page: opts.page ?? 1,
-                perPage: 40,
-                tagId,
-                sort: 'TRENDING',
-              })
-            )
-          );
-          const merged: NormalizedMediaItem[] = [];
-          const seen = new Set<string>();
-          for (const list of lists) {
-            for (const item of list) {
-              if (!seen.has(item.id)) {
-                seen.add(item.id);
-                merged.push(item);
-              }
-            }
-          }
-          return merged;
-        }
-      } catch {
-        // Fall through
+    const pool = await withEdgeCache<{
+      candidates: NormalizedMediaItem[];
+      latestFavIds: string[];
+      favTagWeights: Record<string, number>;
+    }>(cacheKey, 1800, async () => {
+      if (!this.stash.isConfigured) {
+        return { candidates: [], latestFavIds: [], favTagWeights: {} };
       }
-      return [];
+
+      try {
+        // 1. Fetch personal sources in parallel (ZERO global trending charts!):
+        //    - Page 1 of Latest from Favorites (to exclude duplicates & extract co-stars/tags)
+        //    - Top-rated back-catalog from Favorite Performers
+        //    - Top-rated back-catalog from Favorite Studios
+        //    - Deeper chronological cuts from Favorites (page + 1)
+        //    - Top watched Studios & Performers from KV play history
+        const [
+          latestFavs,
+          favPerformerBest,
+          favStudioBest,
+          deeperFavs,
+          ...historyLists
+        ] = await Promise.all([
+          this.stash.listScenes({ page: 1, perPage: 30, favorites: 'ALL', sort: 'DATE' }).catch(() => []),
+          this.stash.listScenes({ page, perPage: 35, favorites: 'PERFORMER', sort: 'POPULARITY' }).catch(() => []),
+          this.stash.listScenes({ page, perPage: 35, favorites: 'STUDIO', sort: 'POPULARITY' }).catch(() => []),
+          this.stash.listScenes({ page: page + 1, perPage: 30, favorites: 'ALL', sort: 'DATE' }).catch(() => []),
+          ...watchedPerformerIds.map((performerId) =>
+            this.stash.listScenes({ page, perPage: 25, performerId, sort: 'POPULARITY' }).catch(() => [])
+          ),
+          ...watchedStudioIds.map((studioId) =>
+            this.stash.listScenes({ page, perPage: 25, studioId, sort: 'POPULARITY' }).catch(() => [])
+          ),
+        ]);
+
+        // 2. Discover frequent female co-stars from Favorite scenes who aren't already in watchedPerformerIds
+        const coStarCounts = new Map<string, number>();
+        const favTagWeights: Record<string, number> = {};
+        const genericTags = new Set([
+          'hardcore', 'vaginal', 'vaginal sex', 'caucasian', 'white', 'shaved',
+          'blowjob', 'oral', 'straight', 'heterosexual', 'bedroom', 'indoors',
+        ]);
+        for (const s of [...latestFavs, ...favPerformerBest.slice(0, 15)]) {
+          for (const p of femaleOnlyPerformers(s.performers)) {
+            if (p.id && !watchedPerformerIds.includes(p.id)) {
+              coStarCounts.set(p.id, (coStarCounts.get(p.id) ?? 0) + 1);
+            }
+          }
+          for (const t of s.tags) {
+            const lower = t.toLowerCase();
+            if (!genericTags.has(lower)) {
+              favTagWeights[lower] = (favTagWeights[lower] ?? 0) + 1;
+            }
+          }
+        }
+
+        const topCoStarIds = [...coStarCounts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 2)
+          .map(([id]) => id);
+
+        const coStarLists = topCoStarIds.length
+          ? await Promise.all(
+              topCoStarIds.map((performerId) =>
+                this.stash.listScenes({ page, perPage: 20, performerId, sort: 'POPULARITY' }).catch(() => [])
+              )
+            )
+          : [];
+
+        // Merge & deduplicate candidates (history first, then favorite performers/studios, then co-stars)
+        const merged: NormalizedMediaItem[] = [];
+        const seen = new Set<string>();
+        const allLists = [
+          ...historyLists,
+          favPerformerBest,
+          favStudioBest,
+          ...coStarLists,
+          deeperFavs,
+        ];
+        for (const list of allLists) {
+          for (const item of list) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+        }
+
+        const latestFavIds = latestFavs.slice(0, 25).map((s) => buildAddonId(s.source, s.kind, s.id));
+        return { candidates: merged, latestFavIds, favTagWeights };
+      } catch {
+        return { candidates: [], latestFavIds: [], favTagWeights: {} };
+      }
     });
 
-    const filtered = this.filterAndBoostHomeScenes(candidates, filter, watchedSet);
-    if (filtered.length > 0) return filtered.map(mediaItemToMetaPreview);
-    return this.listScenesByTag({ tag: 'MILF', page: opts.page });
+    // Exclude already-watched scenes AND page-1 "Latest from My Favorites" items so Row #2 never duplicates Row #1
+    const excludeSet = new Set<string>([...watchedSet, ...(page === 1 ? pool.latestFavIds : [])]);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const eligible = pool.candidates.filter((item) => {
+      if (item.date && item.date > today) return false;
+      if (excludeSet.has(buildAddonId(item.source, item.kind, item.id))) return false;
+      return isAllowedMediaItem(item, filter, HOME_FILTER_OPTS);
+    });
+
+    // Score each candidate purely by personal affinity: watched performers, watched studios,
+    // watched tags, favorite-scene tag profile, and taste preferences
+    const watchedTagsLower = new Map<string, number>(
+      Object.entries(opts.profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
+    );
+
+    const scored = eligible
+      .map((item, idx) => {
+        let score = tasteBoostScore(item);
+
+        // Watched studio affinity
+        if (item.site?.id && opts.profile.studioWeights?.[item.site.id]) {
+          score += Math.min(12, opts.profile.studioWeights[item.site.id].count * 4);
+        }
+
+        // Watched female performer affinity
+        for (const p of femaleOnlyPerformers(item.performers)) {
+          if (p.id && opts.profile.performerWeights?.[p.id]) {
+            score += Math.min(15, opts.profile.performerWeights[p.id].count * 5);
+          }
+        }
+
+        // Tag overlap with watch history & favorite scenes
+        for (const tag of item.tags) {
+          const lower = tag.toLowerCase();
+          const histW = watchedTagsLower.get(lower);
+          if (histW) score += Math.min(6, histW * 2);
+          const favW = pool.favTagWeights[lower];
+          if (favW) score += Math.min(4, favW);
+        }
+
+        return { item, idx, score };
+      })
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map((x) => x.item);
+
+    const finalItems = capPerformerRepetition(scored, 2).slice(0, 25);
+    return finalItems.map(mediaItemToMetaPreview);
   }
 
   async listScenesByTag(opts: { tag?: string; page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const tag = opts.tag?.trim() || 'MILF';
-    const cacheKey = `v4:tag:scenes:${filter}:${tag.toLowerCase()}:${opts.page ?? 1}`;
+    const cacheKey = `v5:tag:scenes:${filter}:${tag.toLowerCase()}:${opts.page ?? 1}`;
 
     return withEdgeCache(cacheKey, 900, async () => {
       if (this.stash.isConfigured) {
@@ -441,7 +543,7 @@ export class MetadataService {
           ? 'STUDIO'
           : 'ALL';
     const sort: 'TRENDING' | 'DATE' = g === 'trending' ? 'TRENDING' : 'DATE';
-    const cacheKey = `v5:fav:scenes:${filter}:${favoritesMode}:${sort}:${tagFilter ?? ''}:${opts.page ?? 1}`;
+    const cacheKey = `v6:fav:scenes:${filter}:${favoritesMode}:${sort}:${tagFilter ?? ''}:${opts.page ?? 1}`;
 
     return withEdgeCache(cacheKey, 300, async () => {
       if (this.stash.isConfigured) {
@@ -482,7 +584,7 @@ export class MetadataService {
   async listFavoritePerformers(opts: { page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const femaleOnly = filter === 'straight';
-    const cacheKey = `v4:fav:performers:az:${filter}:${opts.page ?? 1}`;
+    const cacheKey = `v5:fav:performers:az:${filter}:${opts.page ?? 1}`;
 
     return withEdgeCache(cacheKey, 300, async () => {
       if (!this.stash.isConfigured) return [];
@@ -532,7 +634,7 @@ export class MetadataService {
     const sort = this.resolveStashSort(opts.genre);
     const isSortGenre = ['trending', 'popular', 'latest'].includes(opts.genre?.toLowerCase() || '');
     const studioOrNiche = isSortGenre ? undefined : opts.genre;
-    const cacheKey = `v3:catalog:scenes:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
+    const cacheKey = `v4:catalog:scenes:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
 
     return withEdgeCache(cacheKey, 900, async () => {
       const query = [studioOrNiche, opts.q].filter(Boolean).join(' ').trim() || undefined;
@@ -709,7 +811,7 @@ export class MetadataService {
     if (!parsed) return null;
     const filter = this.config.contentFilter;
 
-    return withEdgeCache(`v3:meta:${filter}:${addonId}`, 1800, async () => {
+    return withEdgeCache(`v4:meta:${filter}:${addonId}`, 1800, async () => {
       if (parsed.kind === 'scene' || parsed.kind === 'movie' || parsed.kind === 'jav') {
         const item = await this.getMediaItem(addonId);
         return item ? mediaItemToMetaDetail(item) : null;

@@ -60,10 +60,18 @@ export interface BackupQueueItem {
   watchedAt: number;
 }
 
+export interface EntityWeight {
+  id: string;
+  name: string;
+  count: number;
+}
+
 export interface TasteProfile {
   recentWatched: WatchedSceneEntry[];
   watchedIds: string[];
   tagWeights: Record<string, number>;
+  studioWeights: Record<string, EntityWeight>;
+  performerWeights: Record<string, EntityWeight>;
   backupQueue: BackupQueueItem[];
   updatedAt: number;
 }
@@ -73,6 +81,8 @@ export function emptyTasteProfile(): TasteProfile {
     recentWatched: [],
     watchedIds: [],
     tagWeights: {},
+    studioWeights: {},
+    performerWeights: {},
     backupQueue: [],
     updatedAt: 0,
   };
@@ -113,6 +123,12 @@ export async function loadTasteProfile(kv?: KVNamespace): Promise<TasteProfile> 
       recentWatched: Array.isArray(obj.recentWatched) ? obj.recentWatched : [],
       watchedIds: Array.isArray(obj.watchedIds) ? obj.watchedIds : [],
       tagWeights: obj.tagWeights && typeof obj.tagWeights === 'object' ? obj.tagWeights : {},
+      studioWeights:
+        obj.studioWeights && typeof obj.studioWeights === 'object' ? obj.studioWeights : {},
+      performerWeights:
+        obj.performerWeights && typeof obj.performerWeights === 'object'
+          ? obj.performerWeights
+          : {},
       backupQueue: Array.isArray(obj.backupQueue) ? obj.backupQueue : [],
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
@@ -170,6 +186,30 @@ export function applyScenePlayToProfile(
     tagWeights[tag] = (tagWeights[tag] || 0) + 1;
   }
 
+  // 3b. Increment watched studio weight (StashDB studios)
+  const studioWeights: Record<string, EntityWeight> = { ...profile.studioWeights };
+  if (opts.item.site?.id && opts.item.site.source === 'stash') {
+    const prev = studioWeights[opts.item.site.id];
+    studioWeights[opts.item.site.id] = {
+      id: opts.item.site.id,
+      name: opts.item.site.name,
+      count: (prev?.count || 0) + 1,
+    };
+  }
+
+  // 3c. Increment watched female performer weights (StashDB performers)
+  const performerWeights: Record<string, EntityWeight> = { ...profile.performerWeights };
+  for (const p of opts.item.performers || []) {
+    if (p.source !== 'stash' || !p.id) continue;
+    if (p.gender && !['FEMALE', 'F', 'WOMAN'].includes(p.gender.trim().toUpperCase())) continue;
+    const prev = performerWeights[p.id];
+    performerWeights[p.id] = {
+      id: p.id,
+      name: p.name,
+      count: (prev?.count || 0) + 1,
+    };
+  }
+
   // 4. Add exact played stream to private Backup Queue with Stash-ready filename
   const ext = /\.mkv\b/i.test(opts.releaseTitle) ? '.mkv' : '.mp4';
   const backupEntry: BackupQueueItem = {
@@ -190,6 +230,8 @@ export function applyScenePlayToProfile(
     recentWatched,
     watchedIds,
     tagWeights,
+    studioWeights,
+    performerWeights,
     backupQueue,
     updatedAt: now,
   };
@@ -219,6 +261,22 @@ export function getTopPreferenceTags(profile: TasteProfile, limit = 5): string[]
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([tag]) => tag);
+}
+
+export function getTopWatchedStudioIds(profile: TasteProfile, limit = 3): string[] {
+  return Object.values(profile.studioWeights || {})
+    .filter((s) => s.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, limit)
+    .map((s) => s.id);
+}
+
+export function getTopWatchedPerformerIds(profile: TasteProfile, limit = 3): string[] {
+  return Object.values(profile.performerWeights || {})
+    .filter((p) => p.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, limit)
+    .map((p) => p.id);
 }
 
 export async function ackBackupQueueItems(

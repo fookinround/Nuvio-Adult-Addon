@@ -80,8 +80,11 @@ function normalizeStashPerformer(
 }
 
 function normalizeStashScene(raw: StashSceneRaw): NormalizedMediaItem {
-  const poster = raw.images?.[0]?.url;
-  const background = raw.images?.[1]?.url || poster;
+  const images = raw.images || [];
+  const landscapeImages = images.filter((img) => img.width && img.height && img.width > img.height);
+  const ordered = landscapeImages.length > 0 ? landscapeImages : images;
+  const poster = ordered[0]?.url;
+  const background = ordered[1]?.url || poster;
   return {
     id: raw.id,
     source: 'stash',
