@@ -112,7 +112,7 @@ export async function searchEasynews(opts: {
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(filename, opts.mediaItem);
-      if (matchScore < 40) continue;
+      if (matchScore < 32) continue;
 
       const sizeBytes = typeof item.rawSize === 'number' ? item.rawSize : 0;
       const resolution = resolutionFromEasynews(item.fullres, filename);

@@ -2,10 +2,15 @@ import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
 import {
+  getRecentWatchedIds30d,
+  HUB_PAGE_SIZE,
   loadVerifiedLibrary,
   selectDynamicNicheSpotlight,
   selectEndlessShuffleFromLibrary,
+  selectHiddenGemsFromLibrary,
   selectLongScenesFromLibrary,
+  selectNicheIndieFromLibrary,
+  selectPerformerSpotlightFromLibrary,
   selectPopularFromLibrary,
   selectRecommendedFromLibrary,
   selectTagFromLibrary,
@@ -40,7 +45,7 @@ export async function handleCatalog(
 ): Promise<{ metas: MetaPreview[] }> {
   const metadata = new MetadataService(config);
   const extra = parseExtraSegment(extraRaw);
-  const page = Math.floor(extra.skip / 25) + 1;
+  const page = Math.floor(extra.skip / HUB_PAGE_SIZE) + 1;
 
   if (type === 'movie' && catalogId === 'stash-fav-scenes') {
     const metas = await metadata.listFavoriteScenes({ page, genre: extra.genre });
@@ -50,8 +55,8 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-recommended') {
     const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
     if (library.scenes.length >= 20) {
-      const exclude = new Set(profile.watchedIds);
-      const metas = selectRecommendedFromLibrary(library, profile, exclude, page);
+      const exclude = getRecentWatchedIds30d(profile);
+      const metas = selectRecommendedFromLibrary(library, profile, exclude, page, HUB_PAGE_SIZE);
       if (metas.length > 0) return { metas };
     }
     const metas = await metadata.listRecommendedScenes({ profile, page });
@@ -61,16 +66,40 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-endless-shuffle') {
     const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
     if (library.scenes.length > 0) {
-      return { metas: selectEndlessShuffleFromLibrary(library, profile, page) };
+      return { metas: selectEndlessShuffleFromLibrary(library, profile, page, HUB_PAGE_SIZE) };
     }
     const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas };
   }
 
+  if (type === 'movie' && catalogId === 'stash-niche-indie') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return { metas: selectNicheIndieFromLibrary(library, page, HUB_PAGE_SIZE) };
+    }
+    return { metas: [] };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-performer-spotlight') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return { metas: selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE) };
+    }
+    return { metas: [] };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-hidden-gems') {
+    const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    if (library.scenes.length > 0) {
+      return { metas: selectHiddenGemsFromLibrary(library, profile, page, HUB_PAGE_SIZE) };
+    }
+    return { metas: [] };
+  }
+
   if (type === 'movie' && catalogId === 'stash-recent-watched') {
     const profile = await loadTasteProfile(kv);
     const start = extra.skip;
-    const metas = profile.recentWatched.slice(start, start + 25);
+    const metas = profile.recentWatched.slice(start, start + HUB_PAGE_SIZE);
     return { metas };
   }
 
@@ -87,7 +116,7 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-popular-scenes') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length >= 20) {
-      return { metas: selectPopularFromLibrary(library, page) };
+      return { metas: selectPopularFromLibrary(library, page, HUB_PAGE_SIZE) };
     }
     const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas };
@@ -96,7 +125,7 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-niche-spotlight') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectDynamicNicheSpotlight(library, page) };
+      return { metas: selectDynamicNicheSpotlight(library, page, HUB_PAGE_SIZE) };
     }
     const metas = await metadata.listScenesByTag({ tag: 'Creampie', page, favoritesOnly: true });
     return { metas };
@@ -105,7 +134,7 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-throwbacks') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectThrowbacksFromLibrary(library, page) };
+      return { metas: selectThrowbacksFromLibrary(library, page, HUB_PAGE_SIZE) };
     }
     return { metas: [] };
   }
@@ -113,7 +142,7 @@ export async function handleCatalog(
   if (type === 'movie' && catalogId === 'stash-long-scenes') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectLongScenesFromLibrary(library, page) };
+      return { metas: selectLongScenesFromLibrary(library, page, HUB_PAGE_SIZE) };
     }
     return { metas: [] };
   }
@@ -133,7 +162,7 @@ export async function handleCatalog(
     const tag = extra.genre || defaultTag;
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length >= 20) {
-      const fromKv = selectTagFromLibrary(library, tag, page);
+      const fromKv = selectTagFromLibrary(library, tag, page, HUB_PAGE_SIZE);
       if (fromKv.length >= 10 || page > 1) {
         return { metas: fromKv };
       }

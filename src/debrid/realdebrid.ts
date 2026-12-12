@@ -106,4 +106,30 @@ export class RealDebridClient {
     }
     return json.download;
   }
+
+  async getTorrents(): Promise<RdTorrentInfo[]> {
+    if (!this.isConfigured) return [];
+    try {
+      const res = await fetch(`${this.baseUrl}/torrents?limit=50`, {
+        headers: this.authHeaders(),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as RdTorrentInfo[];
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async deleteTorrent(id: string): Promise<void> {
+    if (!this.isConfigured) return;
+    try {
+      await fetch(`${this.baseUrl}/torrents/delete/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.authHeaders(),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
 }

@@ -102,29 +102,14 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     catalogs.push(
       {
         type: 'movie',
-        id: 'stash-fav-scenes',
-        name: 'Latest from My Favorites',
-        extra: [
-          { name: 'genre', isRequired: false, options: FAVORITE_SCENE_FILTERS },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-recommended',
-        name: 'Recommended For You',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
         id: 'stash-endless-shuffle',
         name: 'Endless Shuffle',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
-        type: 'movie',
-        id: 'stash-recent-watched',
-        name: 'Recently Watched',
+        type: 'series',
+        id: 'stash-fav-performers',
+        name: 'My Favorite Performers',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -134,9 +119,42 @@ export function buildManifest(config: ResolvedConfig): Manifest {
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
-        type: 'series',
-        id: 'stash-fav-performers',
-        name: 'My Favorite Performers',
+        type: 'movie',
+        id: 'stash-recent-watched',
+        name: 'Recently Watched',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-niche-indie',
+        name: 'Niche & Indie Favorites',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-recommended',
+        name: 'Recommended For You',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-fav-scenes',
+        name: 'Latest from My Favorites',
+        extra: [
+          { name: 'genre', isRequired: false, options: FAVORITE_SCENE_FILTERS },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-performer-spotlight',
+        name: 'Performer Spotlight',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-hidden-gems',
+        name: 'Hidden Gems',
         extra: [{ name: 'skip', isRequired: false }],
       }
     );
@@ -277,7 +295,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.5.0',
+    version: '2.0.0',
     name: config.addonName,
     description:
       'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',

@@ -8,9 +8,13 @@ import type {
 const BLOCKED_KEYWORDS_REGEX =
   /\b(gay|gay\s*porn|homosexual|bareback|twink|twinks|yaoi|bara|trans|transgender|shemale|shemales|ladyboy|ladyboys|tgirl|t-girl|femboy|femboys|sissy|tranny|mtf|ftm|solo\s*male|male\s*solo|male\s*masturbation|bussy|transangels|transsensual|grooby|men\.com|sean\s*cody|bel\s*ami|helix\s*studios|corbin\s*fisher|next\s*door\s*studios|cockyboys|falcon\s*studios|lucas\s*entertainment|raging\s*stallion|active\s*duty|chaosmen|fratx|timtales|sketchysex|shemale\s*yum|ts\s*seduction|ts\s*factor|transfixed\s*ts)\b/i;
 
-// Hard-blocked niches & teen/barely-legal tags per user preferences
-const BLOCKED_NICHE_REGEX =
-  /\b(cartoon|hentai|3d\s*porn|3d\s*animation|cgi|sfm|ai\s*generated|animated|watersports|golden\s*shower|piss|pissing|pee|peeing|scat|vomit|puke|torture|pain|blood|guro|bdsm|bondage|femdom|domination|cbt|whipping|shibari|hogtie|tied\s*up|gagged|foot\s*fetish|footjob|feet\s*fetish|toe\s*sucking|pregnant|pregnancy|lactation|lactating|breast\s*milk|teen|teens|teenager|barely\s*legal|18yo|18\s*year\s*old|19yo|19\s*year\s*old|schoolgirl|high\s*school|babysitter)\b/i;
+// Hard-blocked even for favorites (cartoon/AI/teen/extreme)
+const HARD_BLOCKED_REGEX =
+  /\b(cartoon|hentai|3d\s*porn|3d\s*animation|cgi|sfm|ai\s*generated|animated|watersports|golden\s*shower|piss|pissing|pee|peeing|scat|vomit|puke|torture|pain|blood|guro|teen|teens|teenager|barely\s*legal|18yo|18\s*year\s*old|19yo|19\s*year\s*old|schoolgirl|high\s*school|babysitter)\b/i;
+
+// Soft niche blocks (relaxed on Favorite Performers so their niche/fetish/indie scenes show up)
+const SOFT_NICHE_BLOCK_REGEX =
+  /\b(bdsm|bondage|femdom|domination|cbt|whipping|shibari|hogtie|tied\s*up|gagged|foot\s*fetish|footjob|feet\s*fetish|toe\s*sucking|pregnant|pregnancy|lactation|lactating|breast\s*milk)\b/i;
 
 const SOLO_ONLY_REGEX = /\b(solo|solo\s*female|female\s*solo|masturbation|self\s*pleasure)\b/i;
 
@@ -24,6 +28,8 @@ const BOOSTED_TASTE_PATTERNS: Array<{ regex: RegExp; weight: number }> = [
 export interface MediaFilterOptions {
   minDurationSeconds?: number;
   minYear?: number;
+  /** When true (scene stars a Favorite Performer), allows any runtime, Solo, and soft niche tags (BDSM/Feet/Fetish). */
+  isFavoritePerformer?: boolean;
 }
 
 export function isFemaleGender(gender?: string): boolean {
@@ -74,7 +80,7 @@ export function isAllowedStudio(site: NormalizedSite, filter: ContentFilter): bo
   if (filter === 'all') return true;
   const text = [site.name, site.network, site.description].filter(Boolean).join(' ');
   if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
-  if (BLOCKED_NICHE_REGEX.test(text)) return false;
+  if (HARD_BLOCKED_REGEX.test(text) || SOFT_NICHE_BLOCK_REGEX.test(text)) return false;
   return true;
 }
 
@@ -83,15 +89,15 @@ export function isAllowedMediaItem(
   filter: ContentFilter,
   opts: MediaFilterOptions = {}
 ): boolean {
-  // Enforce 2012+ era floor when configured
+  // Enforce 2012+ HD era floor everywhere
   const minYear = opts.minYear ?? 2012;
   if (minYear > 0 && item.date && item.date.length >= 4) {
     const year = Number.parseInt(item.date.slice(0, 4), 10);
     if (!Number.isNaN(year) && year < minYear) return false;
   }
 
-  // Enforce minimum scene duration (e.g. 900s = 15 min on Home & Discovery)
-  if (opts.minDurationSeconds && item.durationSeconds && item.durationSeconds > 0) {
+  // Allow any runtime (even 5-14 min niche clips) for Favorite Performers
+  if (!opts.isFavoritePerformer && opts.minDurationSeconds && item.durationSeconds && item.durationSeconds > 0) {
     if (item.durationSeconds < opts.minDurationSeconds) return false;
   }
 
@@ -102,12 +108,17 @@ export function isAllowedMediaItem(
     .join(' ');
 
   if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
-  if (BLOCKED_NICHE_REGEX.test(text)) return false;
 
-  // Reject solo / masturbation-only scenes (prefer boy-girl or girl-girl)
-  const tagText = item.tags.join(' ');
-  if (SOLO_ONLY_REGEX.test(tagText) || SOLO_ONLY_REGEX.test(item.title)) {
-    return false;
+  if (!opts.isFavoritePerformer) {
+    if (HARD_BLOCKED_REGEX.test(text) || SOFT_NICHE_BLOCK_REGEX.test(text)) return false;
+    // Reject solo / masturbation-only scenes on general non-favorite feeds
+    const tagText = item.tags.join(' ');
+    if (SOLO_ONLY_REGEX.test(tagText) || SOLO_ONLY_REGEX.test(item.title)) {
+      return false;
+    }
+  } else {
+    // Even on Favorite Performers, keep hard blocks (cartoon/AI/teen/extreme)
+    if (HARD_BLOCKED_REGEX.test(text)) return false;
   }
 
   if (item.performers.length > 0) {

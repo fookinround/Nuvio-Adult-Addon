@@ -58,15 +58,15 @@ describe('KV Verified Playable Library selectors & cursor', () => {
     });
   });
 
-  it('supports duplicate-free endless shuffle pagination and excludes watched scenes', () => {
+  it('supports duplicate-free endless shuffle pagination (30/page) and excludes watched scenes', () => {
     const lib = emptyVerifiedLibrary();
-    lib.scenes = Array.from({ length: 60 }, (_, i) => makeRecord({ id: `stash:scene:s-${i}` }));
+    lib.scenes = Array.from({ length: 70 }, (_, i) => makeRecord({ id: `stash:scene:s-${i}` }));
     const profile = { ...emptyTasteProfile(), watchedIds: ['stash:scene:s-0', 'stash:scene:s-1'] };
 
     const p1 = selectEndlessShuffleFromLibrary(lib, profile, 1);
     const p2 = selectEndlessShuffleFromLibrary(lib, profile, 2);
-    expect(p1).toHaveLength(25);
-    expect(p2).toHaveLength(25);
+    expect(p1).toHaveLength(30);
+    expect(p2).toHaveLength(30);
     const p1Ids = new Set(p1.map((m) => m.id));
     expect(p1Ids.has('stash:scene:s-0')).toBe(false);
     expect(p2.some((m) => p1Ids.has(m.id))).toBe(false);

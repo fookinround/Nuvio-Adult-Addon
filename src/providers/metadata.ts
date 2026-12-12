@@ -174,11 +174,11 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
   const females = femaleOnlyPerformers(item.performers);
   const title = item.kind === 'jav' && item.code ? `[${item.code}] ${item.title}` : cleanSceneTitle(item.title);
   const displayTags = prioritizeDisplayTags(item.tags);
+  // Cast first, then Studio & Runtime (e.g. "Dee Williams • Mom Swap • 34 min")
   const summaryParts = [
-    item.site?.name,
-    item.date,
-    formatRuntime(item.durationSeconds),
     females.length ? females.map((p) => p.name).join(', ') : undefined,
+    item.site?.name,
+    formatRuntime(item.durationSeconds),
   ].filter(Boolean);
 
   return {

@@ -155,6 +155,7 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
   const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
+    const year = item.date?.slice(0, 4);
     // Wave 1: High-precision complementary queries run in parallel
     if (studioCompact && primaryPerformer) {
       pushTo(wave1, `${studioCompact} ${primaryPerformer}`);
@@ -165,16 +166,15 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
     if (shortDate && primaryPerformer) {
       pushTo(wave1, `${shortDate} ${primaryPerformer}`);
     }
+    if (primaryPerformer && shortTitle) {
+      pushTo(wave1, `${primaryPerformer} ${shortTitle}`);
+    }
 
-    // Wave 2: Broader cross-referenced & archive fallbacks
-    const year = item.date?.slice(0, 4);
-    const releaseMs = item.date ? Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`) : NaN;
-    const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
-
-    if (isArchiveScene && primaryPerformer && year) {
+    // Wave 2: Broader cross-referenced, full-alias & archive fallbacks
+    if (primaryPerformer && year) {
       pushTo(wave2, `${primaryPerformer} ${year}`);
     }
-    if (isArchiveScene && primaryPerformer && shortTitle) {
+    if (primaryPerformer && shortTitle) {
       pushTo(wave2, `${primaryPerformer} ${shortTitle}`);
     }
     if (primaryPerformer) {
@@ -186,6 +186,16 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
       canonicalPerformer.toLowerCase() !== primaryPerformer.toLowerCase()
     ) {
       pushTo(wave2, studioCompact ? `${studioCompact} ${canonicalPerformer}` : canonicalPerformer);
+    }
+    // Search ALL known StashDB aliases & alternate spellings for lead female performer
+    if (leadPerf?.aliases?.length) {
+      for (const rawAlias of leadPerf.aliases) {
+        const alias = foldDiacritics(rawAlias.trim());
+        if (alias.length < 4) continue;
+        if (alias.toLowerCase() === (primaryPerformer || '').toLowerCase()) continue;
+        if (alias.toLowerCase() === (canonicalPerformer || '').toLowerCase()) continue;
+        pushTo(wave2, studioCompact ? `${studioCompact} ${alias}` : year ? `${alias} ${year}` : alias);
+      }
     }
     if (
       networkCompact &&
@@ -212,8 +222,8 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
   }
 
   return {
-    wave1: wave1.slice(0, 3),
-    wave2: wave2.slice(0, 5),
+    wave1: wave1.slice(0, 4),
+    wave2: wave2.slice(0, 6),
   };
 }
 
@@ -338,19 +348,36 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
 
-  // Date match (exact day = +35, ±3 days = +25, ±7 days = +15 to handle rip/upload lag)
+  // Date match (exact day = +35, ±3d = +25, ±7d = +18, ±30d = +12, same year = +8)
+  let dateMatched = false;
   if (item.date && item.date.length >= 10) {
     const targetMs = Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`);
     const relMs = extractReleaseDateMs(releaseTitle);
     if (!Number.isNaN(targetMs) && relMs !== null) {
       const diffDays = Math.abs(relMs - targetMs) / (1000 * 60 * 60 * 24);
-      if (diffDays === 0) score += 35;
-      else if (diffDays <= 3) score += 25;
-      else if (diffDays <= 7) score += 15;
+      if (diffDays === 0) {
+        score += 35;
+        dateMatched = true;
+      } else if (diffDays <= 3) {
+        score += 25;
+        dateMatched = true;
+      } else if (diffDays <= 7) {
+        score += 18;
+        dateMatched = true;
+      } else if (diffDays <= 30) {
+        score += 12;
+        dateMatched = true;
+      }
+    }
+    if (!dateMatched) {
+      const year = item.date.slice(0, 4);
+      if (year && new RegExp(`(?:^|[^0-9])${year}(?:$|[^0-9])`).test(releaseTitle)) {
+        score += 8;
+      }
     }
   }
 
-  // Performer match: strongly weight female lead performer(s) over male co-stars (including creditedAs & aliases)
+  // Performer match: strongly weight female lead performer(s) over male co-stars (including creditedAs & all aliases)
   let femaleHits = 0;
   let otherHits = 0;
   for (const performer of item.performers) {
@@ -387,9 +414,15 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
 
   // Title token overlap (up to +25, ignoring performer name & stop words)
   const titleTokens = tokenize(shortTitleWords(item.title, pickPrimaryPerformer(item)));
+  let titleHits = 0;
   if (titleTokens.length > 0) {
-    const matched = titleTokens.filter((t) => normRelease.includes(t)).length;
-    score += Math.round((matched / titleTokens.length) * 25);
+    titleHits = titleTokens.filter((t) => normRelease.includes(t)).length;
+    score += Math.round((titleHits / titleTokens.length) * 25);
+  }
+
+  // Relaxed niche/indie boost: Performer + (2+ title words OR date within ±30d) is a reliable niche match
+  if (femaleHits > 0 && (titleHits >= 2 || dateMatched) && score < 40) {
+    score = 40;
   }
 
   return Math.min(100, score);
@@ -412,9 +445,10 @@ const IPAD_RES_PREFERENCE: Record<IndexerResult['resolution'], number> = {
 };
 
 function providerRank(item: IndexerResult): number {
-  if (item.protocol === 'easynews') return 3;
-  if (item.cached) return 2; // TorBox cached Usenet or Torrent
-  return 1; // Real-Debrid backup torrent
+  if (item.protocol === 'easynews') return 4;
+  if (item.cached) return 3; // TorBox cached Usenet or Torrent
+  if (item.protocol === 'torrent') return 2; // Real-Debrid / TorBox torrent
+  return 1; // Uncached Usenet NZB (only shown when 0 instant streams exist)
 }
 
 function is1080pSweetSpot(item: IndexerResult): boolean {
@@ -424,9 +458,10 @@ function is1080pSweetSpot(item: IndexerResult): boolean {
 
 export function rankAndFilterResults(
   results: IndexerResult[],
-  config: ResolvedConfig
+  config: ResolvedConfig,
+  opts: { includeUncachedFallback?: boolean } = {}
 ): IndexerResult[] {
-  const minRank = MIN_RES_RANK[config.minResolution] ?? 0;
+  const minRank = opts.includeUncachedFallback ? 0 : (MIN_RES_RANK[config.minResolution] ?? 0);
   const maxBytes = config.maxSizeGb ? config.maxSizeGb * 1024 ** 3 : undefined;
 
   // Deduplicate per provider/protocol so we keep one best copy per provider as instant backups
@@ -434,9 +469,9 @@ export function rankAndFilterResults(
   const filtered: IndexerResult[] = [];
 
   for (const item of results) {
-    // Strictly hide uncached Usenet NZBs (instant streams only)
-    if (item.protocol === 'usenet' && !item.cached) continue;
-    if (config.cachedOnly && !item.cached) continue;
+    // Hide uncached Usenet NZBs unless includeUncachedFallback is explicitly requested (0 instant streams)
+    if (!opts.includeUncachedFallback && item.protocol === 'usenet' && !item.cached) continue;
+    if (!opts.includeUncachedFallback && config.cachedOnly && !item.cached) continue;
     if (RESOLUTION_RANK[item.resolution] < minRank) continue;
     if (maxBytes && item.sizeBytes > maxBytes) continue;
     if (item.sizeBytes > 0 && item.sizeBytes < 15 * 1024 * 1024) continue; // ignore < 15MB samples
@@ -457,7 +492,7 @@ export function rankAndFilterResults(
     const compDiff = Number(Boolean(a.isCompilation)) - Number(Boolean(b.isCompilation));
     if (compDiff !== 0) return compDiff;
 
-    // 2. Provider tier: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3
+    // 2. Provider tier: Easynews #1 -> TorBox Cached #2 -> Torrent/RD #3 -> Uncached NZB #4
     const provDiff = providerRank(b) - providerRank(a);
     if (provDiff !== 0) return provDiff;
 

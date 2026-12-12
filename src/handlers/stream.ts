@@ -8,7 +8,12 @@ import {
   formatBytes,
   rankAndFilterResults,
 } from '../indexers/queryBuilder';
-import { searchApibay, searchKnaben } from '../indexers/torrents';
+import {
+  searchApibay,
+  searchBitsearch,
+  searchKnaben,
+  searchSolidtorrents,
+} from '../indexers/torrents';
 import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult } from '../types/metadata';
@@ -64,9 +69,14 @@ export async function handleStream(
     config.enableEasynews && config.easynewsUsername && config.easynewsPassword
   );
 
-  const runQueriesInParallel = async (queries: string[]): Promise<IndexerResult[]> => {
+  const runQueriesInParallel = async (
+    queries: string[],
+    timeoutMs: number,
+    includeExtraTorrentSites: boolean
+  ): Promise<IndexerResult[]> => {
     const tasks: Array<Promise<IndexerResult[]>> = [];
-    for (const q of queries) {
+    for (let qi = 0; qi < queries.length; qi++) {
+      const q = queries[qi];
       for (const idx of newznabIndexers) {
         tasks.push(searchNewznab(idx, q, mediaItem));
       }
@@ -77,12 +87,17 @@ export async function handleStream(
             password: config.easynewsPassword,
             query: q,
             mediaItem,
+            timeoutMs,
           })
         );
       }
       if (config.enableTorrents) {
-        tasks.push(searchApibay(q, mediaItem));
-        tasks.push(searchKnaben(q, mediaItem));
+        tasks.push(searchApibay(q, mediaItem, timeoutMs));
+        tasks.push(searchKnaben(q, mediaItem, timeoutMs));
+        if (includeExtraTorrentSites && qi < 2) {
+          tasks.push(searchSolidtorrents(q, mediaItem, timeoutMs));
+          tasks.push(searchBitsearch(q, mediaItem, timeoutMs));
+        }
       }
       if (config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey) {
         tasks.push(
@@ -100,14 +115,19 @@ export async function handleStream(
     return batches.flat();
   };
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v8:search:${id}`, 300, async () => {
-    const collected = await runQueriesInParallel(wave1);
+  // Edge-cached for 6 hours (also pre-warmed by background Cron harvester for <1s clicks!)
+  const allResults = await withEdgeCache<IndexerResult[]>(`v9:search:${id}`, 21600, async () => {
+    const collected = await runQueriesInParallel(wave1, 5500, true);
 
-    const instantHits = collected.filter((r) => r.protocol === 'easynews' && r.matchScore >= 50).length;
-    const strongHits = collected.filter((r) => r.matchScore >= 55).length;
+    const instantHits = collected.filter(
+      (r) => r.protocol === 'easynews' && r.matchScore >= 45
+    ).length;
+    const strongHits = collected.filter((r) => r.matchScore >= 50).length;
 
-    if (wave2.length > 0 && instantHits < 3 && strongHits < 6) {
-      const fallback = await runQueriesInParallel(wave2);
+    // Bump timeout to 8s ONLY on Wave 2 when Wave 1 finds 0 instant streams (fast when found, thorough when rare)
+    if (wave2.length > 0 && instantHits < 2 && strongHits < 5) {
+      const wave2Timeout = instantHits === 0 ? 8000 : 5500;
+      const fallback = await runQueriesInParallel(wave2, wave2Timeout, instantHits === 0);
       collected.push(...fallback);
     }
 
@@ -189,7 +209,7 @@ export async function handleStream(
       continue;
     }
 
-    // 2. TorBox Cached stream ONLY (hide uncached Usenet NZBs & uncached TorBox torrents)
+    // 2. TorBox Cached stream
     if (torbox.isConfigured && candidate.cached) {
       const payload: ResolveTokenPayload = {
         protocol: candidate.protocol,
@@ -216,7 +236,7 @@ export async function handleStream(
       });
     }
 
-    // 3. Real-Debrid torrent backup (below Easynews & TorBox Cached)
+    // 3. Real-Debrid torrent backup
     if (useRd && candidate.protocol === 'torrent' && (candidate.magnetUrl || candidate.infoHash)) {
       const magnet =
         candidate.magnetUrl || `magnet:?xt=urn:btih:${candidate.infoHash}`;
@@ -244,7 +264,56 @@ export async function handleStream(
     }
   }
 
-  // Final order: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3, capped at Top 12
-  const streams = [...easynewsStreams, ...torboxStreams, ...rdStreams].slice(0, 12);
-  return { streams };
+  // Final order: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3, capped at Top 20
+  const instantStreams = [...easynewsStreams, ...torboxStreams, ...rdStreams].slice(0, 20);
+  if (instantStreams.length > 0) {
+    return { streams: instantStreams };
+  }
+
+  // Fallback ONLY when 0 instant streams exist: show clickable "⏳ Cache & Play" NZB/Torrent options
+  if (torbox.isConfigured) {
+    const fallbackRanked = rankAndFilterResults(allResults, config, {
+      includeUncachedFallback: true,
+    });
+    const cacheAndPlayStreams: Stream[] = [];
+    for (const candidate of fallbackRanked.slice(0, 8)) {
+      if (candidate.protocol !== 'usenet' && candidate.protocol !== 'torrent') continue;
+      if (candidate.protocol === 'usenet' && !candidate.downloadUrl) continue;
+      if (candidate.protocol === 'torrent' && !candidate.magnetUrl) continue;
+
+      const payload: ResolveTokenPayload = {
+        protocol: candidate.protocol,
+        sceneId: id,
+        url: candidate.downloadUrl,
+        magnet: candidate.magnetUrl,
+        title: candidate.title,
+        exp,
+      };
+      const token = await signPayload(payload, config.signingSecret);
+      const resolveUrl = `${origin}${prefix}/resolve/${candidate.protocol}/${token}`;
+      const protoLabel = candidate.protocol === 'usenet' ? 'NZB' : 'Torrent';
+      const compactMeta = [
+        `📦 ${formatBytes(candidate.sizeBytes)}`,
+        candidate.codec ? `🎞️ ${candidate.codec}` : null,
+        candidate.isCompilation ? '📚 Compilation' : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      cacheAndPlayStreams.push({
+        name: `⏳ Cache & Play (${protoLabel})\n${candidate.resolution}`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer} · Caches in ~1–3m`,
+        url: resolveUrl,
+        behaviorHints: {
+          notWebReady: false,
+          bingeGroup: `nuvio-adult-cache-${candidate.protocol}-${candidate.resolution}`,
+          filename: candidate.title,
+          videoSize: candidate.sizeBytes || undefined,
+        },
+      });
+    }
+    return { streams: cacheAndPlayStreams };
+  }
+
+  return { streams: [] };
 }

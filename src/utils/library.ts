@@ -1,3 +1,4 @@
+import { RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, TorBoxClient, type TorBoxDownloadItem } from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
@@ -12,12 +13,14 @@ import type { MetaPreview } from '../types/stremio';
 import type { TasteProfile } from './profile';
 
 const LIBRARY_KEY = 'verified_library_v1';
-const MAX_LIBRARY_SCENES = 600;
+const MAX_LIBRARY_SCENES = 1500;
 const REJECT_TTL_MS = 4 * 24 * 60 * 60 * 1000; // 4 days before re-checking misses
 const STALL_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes before cleaning up stalled auto-cache jobs
-export const DEFAULT_DAILY_AUTOCACHE_LIMIT = 15;
+const WATCHED_HIDE_MS = 30 * 24 * 60 * 60 * 1000; // Hide watched scenes from Recs/Shuffle for 30 days
+export const DEFAULT_DAILY_AUTOCACHE_LIMIT = 40;
+export const HUB_PAGE_SIZE = 30;
 const MAX_ACTIVE_TORBOX_SLOTS = 3;
-const MAX_QUEUE_PER_RUN = 2;
+const MAX_QUEUE_PER_RUN = 3;
 
 export interface VerifiedSceneRecord {
   id: string; // e.g. stash:scene:<uuid>
@@ -31,14 +34,16 @@ export interface VerifiedSceneRecord {
   date?: string; // YYYY-MM-DD
   durationSeconds?: number;
   popularityScore: number;
-  streamSource: 'easynews' | 'torbox';
+  isFavoritePerformer?: boolean;
+  streamSource: 'easynews' | 'torbox' | 'rd';
   verifiedAt: number;
 }
 
 export interface PendingCacheEntry {
   sceneId: string;
-  protocol: 'usenet' | 'torrent';
+  protocol: 'usenet' | 'torrent' | 'rd';
   torboxId: number;
+  rdId?: string;
   record: VerifiedSceneRecord;
   queuedAt: number;
 }
@@ -52,6 +57,9 @@ export interface HarvestCursor {
   page: number; // 1..20
   sort: 'POPULARITY' | 'DATE';
   favorites: 'ALL' | 'PERFORMER' | 'STUDIO';
+  /** Deep-crawl index across individual Favorite Performers' full filmographies */
+  performerIndex?: number;
+  mode?: 'PERFORMER_DEEP' | 'FAV_CATALOG';
 }
 
 export interface VerifiedLibrary {
@@ -69,7 +77,7 @@ export function emptyVerifiedLibrary(): VerifiedLibrary {
     rejectedIds: {},
     pendingCache: [],
     dailyCacheCount: { date: '', count: 0 },
-    cursor: { page: 1, sort: 'POPULARITY', favorites: 'ALL' },
+    cursor: { page: 1, sort: 'POPULARITY', favorites: 'ALL', performerIndex: 0, mode: 'PERFORMER_DEEP' },
     updatedAt: 0,
   };
 }
@@ -100,8 +108,11 @@ export async function loadVerifiedLibrary(kv?: KVNamespace): Promise<VerifiedLib
               obj.cursor.favorites === 'PERFORMER' || obj.cursor.favorites === 'STUDIO'
                 ? obj.cursor.favorites
                 : 'ALL',
+            performerIndex:
+              typeof obj.cursor.performerIndex === 'number' ? obj.cursor.performerIndex : 0,
+            mode: obj.cursor.mode === 'FAV_CATALOG' ? 'FAV_CATALOG' : 'PERFORMER_DEEP',
           }
-        : { page: 1, sort: 'POPULARITY', favorites: 'ALL' },
+        : { page: 1, sort: 'POPULARITY', favorites: 'ALL', performerIndex: 0, mode: 'PERFORMER_DEEP' },
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
   } catch {
@@ -127,9 +138,8 @@ export function advanceHarvestCursor(cursor: HarvestCursor, reachedEnd: boolean)
   if (!reachedEnd && cursor.page < MAX_PAGES) {
     return { ...cursor, page: cursor.page + 1 };
   }
-  // Rotate sort -> favorites mode -> back to page 1
   if (cursor.sort === 'POPULARITY') {
-    return { page: 1, sort: 'DATE', favorites: cursor.favorites };
+    return { ...cursor, page: 1, sort: 'DATE' };
   }
   const nextFav: HarvestCursor['favorites'] =
     cursor.favorites === 'ALL'
@@ -137,13 +147,14 @@ export function advanceHarvestCursor(cursor: HarvestCursor, reachedEnd: boolean)
       : cursor.favorites === 'PERFORMER'
         ? 'STUDIO'
         : 'ALL';
-  return { page: 1, sort: 'POPULARITY', favorites: nextFav };
+  return { ...cursor, page: 1, sort: 'POPULARITY', favorites: nextFav };
 }
 
 export function toVerifiedRecord(
   item: NormalizedMediaItem,
-  streamSource: 'easynews' | 'torbox',
-  popularityScore: number
+  streamSource: 'easynews' | 'torbox' | 'rd',
+  popularityScore: number,
+  isFavoritePerformer = false
 ): VerifiedSceneRecord {
   const females = item.performers.filter((p) => !p.gender || isFemaleGender(p.gender));
   return {
@@ -158,6 +169,7 @@ export function toVerifiedRecord(
     date: item.date,
     durationSeconds: item.durationSeconds,
     popularityScore,
+    isFavoritePerformer,
     streamSource,
     verifiedAt: Date.now(),
   };
@@ -202,6 +214,24 @@ export function capVerifiedPerformerRepetition(
   return out;
 }
 
+/**
+ * Returns scene IDs watched within the last 30 days so watched videos are hidden from
+ * Recommendations & Endless Shuffle for 30 days, then rotate back in automatically.
+ */
+export function getRecentWatchedIds30d(profile: TasteProfile, now = Date.now()): Set<string> {
+  const ids = new Set<string>();
+  for (const entry of profile.recentWatched || []) {
+    if (!entry.watchedAt || now - entry.watchedAt <= WATCHED_HIDE_MS) {
+      ids.add(entry.id);
+    }
+  }
+  // If profile only has watchedIds without recentWatched entries (e.g. unit tests)
+  if ((profile.recentWatched || []).length === 0) {
+    for (const id of profile.watchedIds || []) ids.add(id);
+  }
+  return ids;
+}
+
 const TAG_GROUPS: Record<string, string[]> = {
   milf: ['milf', 'milf (30+)', 'mature', 'cougar', 'stepmom', 'older woman', 'mom'],
   mature: ['mature', 'milf', 'milf (30+)', 'cougar', 'older woman', 'older woman / younger man', 'gilf'],
@@ -219,6 +249,15 @@ const TAG_GROUPS: Record<string, string[]> = {
   blonde: ['blonde', 'redhead', 'ginger'],
 };
 
+const NICHE_INDIE_REGEX =
+  /\b(onlyfans|manyvids|clips4sale|fansly|amateur|homemade|solo|fetish|bdsm|bondage|femdom|domination|foot|feet|lingerie|stockings|pantyhose|hotwife|cuckold|swingers|roleplay|pov|voyeur|public|outdoor|custom|indie|vintage|cougar|gilf|taboo|massage|oil|nylon)\b/i;
+
+export function isNicheIndieRecord(record: VerifiedSceneRecord): boolean {
+  if ((record.durationSeconds ?? 1800) < 1080) return true; // Short indie/niche clips (< 18 min)
+  const hay = [record.studioName, record.preview.name, ...record.tags].filter(Boolean).join(' ');
+  return NICHE_INDIE_REGEX.test(hay);
+}
+
 export function recordMatchesTagGroup(record: VerifiedSceneRecord, rawTag: string): boolean {
   const key = rawTag.trim().toLowerCase();
   const terms = TAG_GROUPS[key] || [key];
@@ -232,11 +271,16 @@ export function recordMatchesTagGroup(record: VerifiedSceneRecord, rawTag: strin
   return false;
 }
 
+/**
+ * Recommended For You: weighted 40% Watch History + 40% Favorite Performers + 20% Tags,
+ * 70/30 Favorite Performers vs Favorite Studios balance, hides 30-day watched scenes.
+ */
 export function selectRecommendedFromLibrary(
   library: VerifiedLibrary,
   profile: TasteProfile,
   excludeIds: Set<string>,
-  page = 1
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
   const watchedTagsLower = new Map<string, number>(
     Object.entries(profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
@@ -247,89 +291,205 @@ export function selectRecommendedFromLibrary(
 
   const scored = eligible
     .map((r, idx) => {
-      let score = r.popularityScore;
+      // Base popularity (scaled)
+      let score = Math.round(r.popularityScore * 0.25);
+
+      // 40% Favorite Performer boost
+      if (r.isFavoritePerformer) score += 40;
+
+      // 40% Watch History (performers + studios)
       if (r.studioId && profile.studioWeights?.[r.studioId]) {
-        score += Math.min(20, profile.studioWeights[r.studioId].count * 5);
+        score += Math.min(20, profile.studioWeights[r.studioId].count * 6);
       }
       for (const pid of r.performerIds) {
         if (profile.performerWeights?.[pid]) {
-          score += Math.min(24, profile.performerWeights[pid].count * 6);
+          score += Math.min(28, profile.performerWeights[pid].count * 8);
         }
       }
+
+      // 20% Tags overlap
       let matchedTags = 0;
       for (const t of r.tags) {
         const w = watchedTagsLower.get(t);
         if (w) {
-          score += Math.min(8, w * 3);
+          score += Math.min(6, w * 2);
           matchedTags++;
         }
       }
-      if (matchedTags >= 3) score += 10;
+      if (matchedTags >= 3) score += 8;
+
       return { r, idx, score };
     })
     .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
     .map((x) => x.r);
 
-  // Rotate top 60% of personalized pool for fresh variety while preserving high relevance
-  const topBand = rotateShuffle(scored.slice(0, Math.max(50, Math.ceil(scored.length * 0.5))), 30_000, 17);
+  const topBand = rotateShuffle(scored.slice(0, Math.max(60, Math.ceil(scored.length * 0.5))), 30_000, 17);
   const restBand = rotateShuffle(scored.slice(topBand.length), 30_000, 19);
   const combined = capVerifiedPerformerRepetition([...topBand, ...restBand], 2);
-  const start = (page - 1) * 25;
-  return combined.slice(start, start + 25).map((r) => r.preview);
+  const start = (page - 1) * pageSize;
+  return combined.slice(start, start + pageSize).map((r) => r.preview);
 }
 
+/**
+ * Endless Shuffle (#1 Hub Row): 70% Favorite Performers / 30% Favorite Studios blend,
+ * excludes 30-day watched scenes, fresh 30s shuffle, infinite pagination.
+ */
 export function selectEndlessShuffleFromLibrary(
   library: VerifiedLibrary,
   profile: TasteProfile,
-  page = 1
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
-  const watchedSet = new Set(profile.watchedIds || []);
-  const unwatched = library.scenes.filter((r) => !watchedSet.has(r.id));
-  const pool = unwatched.length >= 25 ? unwatched : library.scenes;
-  const shuffled = rotateShuffle(pool, 30_000, 41);
-  const start = (page - 1) * 25;
-  return shuffled.slice(start, start + 25).map((r) => r.preview);
+  const watched30d = getRecentWatchedIds30d(profile);
+  const unwatched = library.scenes.filter((r) => !watched30d.has(r.id));
+  const pool = unwatched.length >= pageSize ? unwatched : library.scenes;
+
+  const favPerfScenes = rotateShuffle(
+    pool.filter((r) => r.isFavoritePerformer),
+    30_000,
+    41
+  );
+  const studioScenes = rotateShuffle(
+    pool.filter((r) => !r.isFavoritePerformer),
+    30_000,
+    43
+  );
+
+  // Interleave ~70% Favorite Performers + ~30% Favorite Studios (7:3 ratio)
+  let blended: VerifiedSceneRecord[];
+  if (favPerfScenes.length > 0 && studioScenes.length > 0) {
+    blended = [];
+    let fi = 0;
+    let si = 0;
+    while (fi < favPerfScenes.length || si < studioScenes.length) {
+      for (let k = 0; k < 7 && fi < favPerfScenes.length; k++) blended.push(favPerfScenes[fi++]);
+      for (let k = 0; k < 3 && si < studioScenes.length; k++) blended.push(studioScenes[si++]);
+    }
+  } else {
+    blended = rotateShuffle(pool, 30_000, 41);
+  }
+
+  const capped = capVerifiedPerformerRepetition(blended, 2);
+  const finalPool = capped.length >= pageSize ? capped : blended;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
 }
 
-export function selectPopularFromLibrary(library: VerifiedLibrary, page = 1): MetaPreview[] {
+export function selectNicheIndieFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const matches = library.scenes.filter(isNicheIndieRecord);
+  const perfFirst = [
+    ...rotateShuffle(matches.filter((r) => r.isFavoritePerformer), 30_000, 71),
+    ...rotateShuffle(matches.filter((r) => !r.isFavoritePerformer), 30_000, 73),
+  ];
+  const capped = capVerifiedPerformerRepetition(perfFirst, 2);
+  const finalPool = capped.length >= pageSize ? capped : perfFirst;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
+}
+
+export function selectPerformerSpotlightFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  // Group verified scenes by lead female performer (preferring performers with >= 4 verified scenes)
+  const byPerf = new Map<string, VerifiedSceneRecord[]>();
+  for (const r of library.scenes) {
+    for (const pid of r.performerIds) {
+      const list = byPerf.get(pid) || [];
+      list.push(r);
+      byPerf.set(pid, list);
+    }
+  }
+  const richPerformers = [...byPerf.entries()]
+    .filter(([, list]) => list.length >= 4)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+
+  if (richPerformers.length === 0) return [];
+  // Pick a random spotlight performer rotating every 30s
+  const seed = ((Math.floor(Date.now() / 30_000) * 2654435761) >>> 0) % richPerformers.length;
+  const [, chosenScenes] = richPerformers[seed];
+  const shuffled = rotateShuffle(chosenScenes, 30_000, 83);
+  const start = (page - 1) * pageSize;
+  return shuffled.slice(start, start + pageSize).map((r) => r.preview);
+}
+
+export function selectHiddenGemsFromLibrary(
+  library: VerifiedLibrary,
+  profile: TasteProfile,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const watched30d = getRecentWatchedIds30d(profile);
+  const gems = library.scenes.filter(
+    (r) => !watched30d.has(r.id) && (r.popularityScore <= 70 || isNicheIndieRecord(r))
+  );
+  const sorted = [
+    ...rotateShuffle(gems.filter((r) => r.isFavoritePerformer), 30_000, 89),
+    ...rotateShuffle(gems.filter((r) => !r.isFavoritePerformer), 30_000, 97),
+  ];
+  const capped = capVerifiedPerformerRepetition(sorted, 2);
+  const finalPool = capped.length >= pageSize ? capped : sorted;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
+}
+
+export function selectPopularFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
   const byPop = [...library.scenes].sort((a, b) => b.popularityScore - a.popularityScore);
-  const topPool = rotateShuffle(byPop.slice(0, Math.min(120, byPop.length)), 30_000, 31);
+  const topPool = rotateShuffle(byPop.slice(0, Math.min(150, byPop.length)), 30_000, 31);
   const rest = rotateShuffle(byPop.slice(topPool.length), 30_000, 37);
   const ordered = capVerifiedPerformerRepetition([...topPool, ...rest], 2);
-  const start = (page - 1) * 25;
-  return ordered.slice(start, start + 25).map((r) => r.preview);
+  const start = (page - 1) * pageSize;
+  return ordered.slice(start, start + pageSize).map((r) => r.preview);
 }
 
-export function selectThrowbacksFromLibrary(library: VerifiedLibrary, page = 1): MetaPreview[] {
+export function selectThrowbacksFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
   const throwbacks = library.scenes.filter((r) => {
     if (!r.date) return false;
     const year = Number.parseInt(r.date.slice(0, 4), 10);
     return year >= 2012 && year <= 2021;
   });
   const shuffled = rotateShuffle(throwbacks, 30_000, 53);
-  const start = (page - 1) * 25;
-  return shuffled.slice(start, start + 25).map((r) => r.preview);
+  const start = (page - 1) * pageSize;
+  return shuffled.slice(start, start + pageSize).map((r) => r.preview);
 }
 
-export function selectLongScenesFromLibrary(library: VerifiedLibrary, page = 1): MetaPreview[] {
+export function selectLongScenesFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
   const longOnes = library.scenes.filter((r) => (r.durationSeconds ?? 0) >= 2400);
   const shuffled = rotateShuffle(longOnes, 30_000, 67);
-  const start = (page - 1) * 25;
-  return shuffled.slice(start, start + 25).map((r) => r.preview);
+  const start = (page - 1) * pageSize;
+  return shuffled.slice(start, start + pageSize).map((r) => r.preview);
 }
 
 export function selectTagFromLibrary(
   library: VerifiedLibrary,
   tag: string,
-  page = 1
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
   const matches = library.scenes.filter((r) => recordMatchesTagGroup(r, tag));
   if (matches.length === 0) return [];
   const shuffled = rotateShuffle(matches, 30_000, tag.length + 13);
   const capped = capVerifiedPerformerRepetition(shuffled, 2);
-  const finalPool = capped.length >= 25 ? capped : shuffled;
-  const start = (page - 1) * 25;
-  return finalPool.slice(start, start + 25).map((r) => r.preview);
+  const finalPool = capped.length >= pageSize ? capped : shuffled;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
 }
 
 const SPOTLIGHT_NICHES = [
@@ -342,26 +502,33 @@ const SPOTLIGHT_NICHES = [
   'blonde',
 ];
 
-export function selectDynamicNicheSpotlight(library: VerifiedLibrary, page = 1): MetaPreview[] {
+export function selectDynamicNicheSpotlight(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
   const richNiches = SPOTLIGHT_NICHES.filter(
     (niche) => library.scenes.filter((r) => recordMatchesTagGroup(r, niche)).length >= 12
   );
   const pool = richNiches.length > 0 ? richNiches : SPOTLIGHT_NICHES;
-  // Rotate spotlight niche every 3 hours automatically
   const idx = Math.floor(Date.now() / (3 * 60 * 60 * 1000)) % pool.length;
   const chosen = pool[idx];
-  const matches = selectTagFromLibrary(library, chosen, page);
+  const matches = selectTagFromLibrary(library, chosen, page, pageSize);
   if (matches.length >= 10) return matches;
-  // Fallback to endless shuffle if library is still small
-  return selectEndlessShuffleFromLibrary(library, {
-    recentWatched: [],
-    watchedIds: [],
-    tagWeights: {},
-    studioWeights: {},
-    performerWeights: {},
-    backupQueue: [],
-    updatedAt: 0,
-  }, page);
+  return selectEndlessShuffleFromLibrary(
+    library,
+    {
+      recentWatched: [],
+      watchedIds: [],
+      tagWeights: {},
+      studioWeights: {},
+      performerWeights: {},
+      backupQueue: [],
+      updatedAt: 0,
+    },
+    page,
+    pageSize
+  );
 }
 
 export function getDailyCacheCount(library: VerifiedLibrary, todayStr: string): number {
@@ -416,6 +583,12 @@ export function reconcilePendingCacheJobs(opts: {
   const stalledOrFailed: PendingCacheEntry[] = [];
 
   for (const entry of opts.pending) {
+    if (entry.protocol === 'rd') {
+      // Real-Debrid entries are promoted immediately when added with seeders >= 2
+      promoted.push({ ...entry.record, streamSource: 'rd', verifiedAt: opts.now });
+      continue;
+    }
+
     const job =
       entry.protocol === 'usenet'
         ? usenetById.get(entry.torboxId)
@@ -444,6 +617,24 @@ export function reconcilePendingCacheJobs(opts: {
   return { promoted, stillPending, stalledOrFailed };
 }
 
+async function preWarmStreamCache(sceneId: string, results: IndexerResult[]): Promise<void> {
+  if (results.length === 0) return;
+  try {
+    const cache =
+      typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default ?? null : null;
+    if (!cache) return;
+    const key = `https://cache.nuvio-adult-addon.local/${encodeURIComponent(`v9:search:${sceneId}`)}`;
+    await cache.put(
+      new Request(key),
+      new Response(JSON.stringify(results), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=21600' },
+      })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
 export interface HarvestResult {
   added: number;
   promoted: number;
@@ -458,12 +649,12 @@ export interface HarvestResult {
 }
 
 /**
- * Background Cron Harvester:
- *  - Phase 1: Promotes completed TorBox auto-cache jobs into Verified Library & cleans up stalled jobs (>30m).
- *  - Phase 2: Incrementally crawls StashDB Favorites (pages 1..20, rotating POPULARITY/DATE and ALL/PERFORMER/STUDIO),
- *    probes up to `maxProbes` unchecked scenes against Easynews + TorBox cached torrents.
- *  - Phase 3: For up to 2 confirmed misses per run (within active-slot & 15/day guardrails), auto-queues
- *    the best 1080p NZB (TorBox Pro, with automatic torrent fallback) into TorBox so past/missing scenes become instant!
+ * Background Cron Harvester (v2.0):
+ *  - Phase 1: Reconciles pending TorBox/RD jobs (promotes ready, cleans stalled > 30m).
+ *  - Phase 2: Deep-crawls EVERY Favorite Performer's full filmography FIRST (allowing any duration,
+ *    Solo scenes, and soft niche tags for 2012+ HD scenes), then rotates through Favorite Studios & ALL.
+ *  - Phase 3: Verifies against Easynews (pre-warming stream cache for <1s clicks!) + TorBox cached torrents,
+ *    and auto-caches up to 3 missing scenes/run (40/day cap) into TorBox (NZB + torrent) & Real-Debrid!
  */
 export async function runBackgroundHarvest(
   config: ResolvedConfig,
@@ -480,9 +671,11 @@ export async function runBackgroundHarvest(
   );
   const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
   const useTorbox = Boolean(torbox.isConfigured);
+  const realDebrid = new RealDebridClient(config.realDebridBaseUrl, config.realDebridApiKey);
+  const useRd = Boolean(config.enableRealDebrid && config.enableTorrents && realDebrid.isConfigured);
   const today = new Date().toISOString().slice(0, 10);
 
-  if (!kv || !stash.isConfigured || (!useEasynews && !useTorbox)) {
+  if (!kv || !stash.isConfigured || (!useEasynews && !useTorbox && !useRd)) {
     return {
       added: 0,
       promoted: 0,
@@ -498,14 +691,13 @@ export async function runBackgroundHarvest(
   }
 
   const now = Date.now();
-  // Prune expired rejected IDs
   const cleanRejected: Record<string, number> = {};
   for (const [id, ts] of Object.entries(library.rejectedIds)) {
     if (now - ts < REJECT_TTL_MS) cleanRejected[id] = ts;
   }
   library.rejectedIds = cleanRejected;
 
-  // Phase 1: Reconcile pending TorBox auto-cache jobs (promote ready, clean up stalled/failed)
+  // Phase 1: Reconcile pending TorBox auto-cache jobs
   let promotedCount = 0;
   let cleanedStalled = 0;
   let activeDownloads = 0;
@@ -536,9 +728,9 @@ export async function runBackgroundHarvest(
         await Promise.all(
           rec.stalledOrFailed.map((entry) => {
             library.rejectedIds[entry.sceneId] = now;
-            return entry.protocol === 'usenet'
-              ? torbox.deleteUsenetDownload(entry.torboxId)
-              : torbox.deleteTorrent(entry.torboxId);
+            if (entry.protocol === 'usenet') return torbox.deleteUsenetDownload(entry.torboxId);
+            if (entry.protocol === 'torrent') return torbox.deleteTorrent(entry.torboxId);
+            return Promise.resolve();
           })
         );
       }
@@ -551,10 +743,69 @@ export async function runBackgroundHarvest(
     ...newlyVerified.map((s) => s.id),
   ]);
 
-  // Phase 2: Pull up to 3 StashDB pages if current page is already mostly processed
-  const toProbe: Array<{ item: NormalizedMediaItem; addonId: string; popScore: number; queries: string[] }> = [];
-  let cursor = { ...library.cursor };
+  // Phase 2: Favorite Performers full filmography deep-crawl FIRST, then Favorite Studios/ALL
+  const toProbe: Array<{
+    item: NormalizedMediaItem;
+    addonId: string;
+    popScore: number;
+    queries: string[];
+    isFavPerf: boolean;
+  }> = [];
+  let cursor: HarvestCursor = { ...library.cursor };
 
+  const favPerformers = await stash
+    .listPerformers({
+      page: 1,
+      perPage: 100,
+      femaleOnly: config.contentFilter === 'straight',
+      isFavorite: true,
+    })
+    .catch(() => []);
+  const favPerfIds = new Set(favPerformers.map((p) => p.id));
+
+  if ((cursor.mode ?? 'PERFORMER_DEEP') === 'PERFORMER_DEEP' && favPerformers.length > 0) {
+    let pIdx = cursor.performerIndex ?? 0;
+    for (let step = 0; step < 3 && toProbe.length < maxProbes; step++) {
+      if (pIdx >= favPerformers.length) {
+        cursor = { ...cursor, mode: 'FAV_CATALOG', performerIndex: 0 };
+        break;
+      }
+      const perf = favPerformers[pIdx];
+      const scenes = await stash
+        .listScenes({ performerId: perf.id, page: 1, perPage: 60, sort: 'POPULARITY' })
+        .catch(() => []);
+
+      for (let i = 0; i < scenes.length && toProbe.length < maxProbes; i++) {
+        const item = scenes[i];
+        if (item.date && item.date > today) continue;
+        // Relaxed niche/solo/duration filter for Favorite Performers (2012+ HD era kept!)
+        if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012, isFavoritePerformer: true })) {
+          continue;
+        }
+        const addonId = buildAddonId(item.source, item.kind, item.id);
+        if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+
+        const { wave1, wave2 } = buildSearchQueryWaves(item);
+        const queries = [...wave1, ...wave2].slice(0, 3);
+        if (queries.length === 0) continue;
+
+        existingIds.add(addonId);
+        toProbe.push({
+          item,
+          addonId,
+          popScore: Math.max(20, 95 - Math.floor(i * 1.2)),
+          queries,
+          isFavPerf: true,
+        });
+      }
+      pIdx++;
+    }
+    if (cursor.mode !== 'FAV_CATALOG') {
+      cursor = { ...cursor, performerIndex: pIdx, mode: 'PERFORMER_DEEP' };
+    }
+  }
+
+  // Top up remaining probe slots from Favorite Studios / ALL catalog
   for (let hop = 0; hop < 3 && toProbe.length < maxProbes; hop++) {
     const rawPage = await stash
       .listScenes({
@@ -571,7 +822,14 @@ export async function runBackgroundHarvest(
     for (let i = 0; i < rawPage.length && toProbe.length < maxProbes; i++) {
       const item = rawPage[i];
       if (item.date && item.date > today) continue;
-      if (!isAllowedMediaItem(item, config.contentFilter, { minDurationSeconds: 900, minYear: 2012 })) {
+      const isFavPerf = item.performers.some((p) => favPerfIds.has(p.id));
+      if (
+        !isAllowedMediaItem(item, config.contentFilter, {
+          minDurationSeconds: isFavPerf ? undefined : 900,
+          minYear: 2012,
+          isFavoritePerformer: isFavPerf,
+        })
+      ) {
         continue;
       }
       const addonId = buildAddonId(item.source, item.kind, item.id);
@@ -587,10 +845,15 @@ export async function runBackgroundHarvest(
         addonId,
         popScore: Math.max(1, basePop - Math.floor(i / 5)),
         queries,
+        isFavPerf,
       });
     }
 
     cursor = advanceHarvestCursor(cursor, reachedEnd);
+    if (cursor.page === 1 && cursor.sort === 'POPULARITY' && cursor.favorites === 'ALL') {
+      cursor.mode = 'PERFORMER_DEEP';
+      cursor.performerIndex = 0;
+    }
     if (rawPage.length === 0) break;
   }
 
@@ -599,7 +862,7 @@ export async function runBackgroundHarvest(
   let queuedForCache = 0;
   const confirmedEasynewsMisses: typeof toProbe = [];
 
-  // Wave A: Easynews in gentle batches of 6
+  // Wave A: Easynews in gentle batches of 6 (and pre-warm stream cache for <1s clicks!)
   if (useEasynews && toProbe.length > 0) {
     const BATCH_SIZE = 6;
     const TIMEOUT_MS = 4500;
@@ -620,22 +883,25 @@ export async function runBackgroundHarvest(
               timedOut = true;
               return [];
             });
-            if (hits.some((h) => h.matchScore >= 40)) {
-              return { entry, ok: true, timedOut: false };
+            const good = hits.filter((h) => h.matchScore >= 32);
+            if (good.length > 0) {
+              return { entry, ok: true, timedOut: false, hits: good };
             }
             if (Date.now() - t0 >= TIMEOUT_MS - 150) {
               timedOut = true;
               break;
             }
           }
-          return { entry, ok: false, timedOut };
+          return { entry, ok: false, timedOut, hits: [] as IndexerResult[] };
         })
       );
 
-      for (const { entry, ok, timedOut } of results) {
+      for (const { entry, ok, timedOut, hits } of results) {
         if (ok) {
-          newlyVerified.push(toVerifiedRecord(entry.item, 'easynews', entry.popScore));
+          newlyVerified.push(toVerifiedRecord(entry.item, 'easynews', entry.popScore, entry.isFavPerf));
           added++;
+          // Pre-warm stream search cache so tapping Play loads in < 1 second!
+          await preWarmStreamCache(entry.addonId, hits);
         } else if (!timedOut) {
           confirmedEasynewsMisses.push(entry);
         }
@@ -646,9 +912,12 @@ export async function runBackgroundHarvest(
   }
 
   // Wave B: Knaben + ONE batched TorBox cache check for up to 6 Easynews misses
-  const debridTargets = useTorbox && config.enableTorrents ? confirmedEasynewsMisses.slice(0, 6) : [];
+  const debridTargets =
+    (useTorbox || useRd) && config.enableTorrents ? confirmedEasynewsMisses.slice(0, 6) : [];
   const remainingMisses =
-    useTorbox && config.enableTorrents ? confirmedEasynewsMisses.slice(6) : confirmedEasynewsMisses;
+    (useTorbox || useRd) && config.enableTorrents
+      ? confirmedEasynewsMisses.slice(6)
+      : confirmedEasynewsMisses;
   const uncachedCandidates: Array<{ entry: (typeof toProbe)[number]; knabenHits: IndexerResult[] }> = [];
 
   if (debridTargets.length > 0) {
@@ -656,7 +925,7 @@ export async function runBackgroundHarvest(
       debridTargets.map(async (entry) => {
         const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
         const validHashes = hits
-          .filter((h) => h.matchScore >= 40 && h.infoHash)
+          .filter((h) => h.matchScore >= 32 && h.infoHash)
           .map((h) => h.infoHash!.toLowerCase());
         return { entry, hits, validHashes };
       })
@@ -664,13 +933,13 @@ export async function runBackgroundHarvest(
 
     const allHashes = torrentLists.flatMap((t) => t.validHashes);
     const cachedHashes =
-      allHashes.length > 0
+      useTorbox && allHashes.length > 0
         ? await torbox.checkTorrentCached(allHashes).catch(() => new Set<string>())
         : new Set<string>();
 
     for (const { entry, hits, validHashes } of torrentLists) {
       if (validHashes.some((h) => cachedHashes.has(h))) {
-        newlyVerified.push(toVerifiedRecord(entry.item, 'torbox', entry.popScore));
+        newlyVerified.push(toVerifiedRecord(entry.item, 'torbox', entry.popScore, entry.isFavPerf));
         added++;
       } else {
         uncachedCandidates.push({ entry, knabenHits: hits });
@@ -678,7 +947,7 @@ export async function runBackgroundHarvest(
     }
   }
 
-  // Phase 3: Auto-Pre-Cache up to 2 missing/past favorite scenes into TorBox (NZB first with graceful torrent fallback)
+  // Phase 3: Auto-Pre-Cache up to 3 missing favorite scenes/run (40/day cap) into TorBox & Real-Debrid
   const newznabIndexers: NewznabIndexerConfig[] = [];
   if (config.nzbfinderUrl && config.nzbfinderApiKey) {
     newznabIndexers.push({
@@ -695,16 +964,16 @@ export async function runBackgroundHarvest(
     });
   }
 
-  let usenetAllowed = newznabIndexers.length > 0;
+  let usenetAllowed = useTorbox && newznabIndexers.length > 0;
   for (const { entry, knabenHits } of uncachedCandidates) {
     if (
-      useTorbox &&
+      (useTorbox || useRd) &&
       queuedForCache < MAX_QUEUE_PER_RUN &&
       canQueueMoreAutoCache(library, activeDownloads, today, dailyCacheLimit)
     ) {
       let queued = false;
 
-      // 3a. Try NZB auto-cache first (great for past/archive scenes; gracefully skips if TorBox plan lacks Usenet)
+      // 3a. Try NZB auto-cache into TorBox Usenet (gracefully skips if plan lacks Usenet)
       if (usenetAllowed) {
         const nzbBatches = await Promise.all(
           newznabIndexers.map((idx) => searchNewznab(idx, entry.queries[0], entry.item).catch(() => []))
@@ -717,7 +986,7 @@ export async function runBackgroundHarvest(
               sceneId: entry.addonId,
               protocol: 'usenet',
               torboxId,
-              record: toVerifiedRecord(entry.item, 'torbox', entry.popScore),
+              record: toVerifiedRecord(entry.item, 'torbox', entry.popScore, entry.isFavPerf),
               queuedAt: now,
             });
             library.dailyCacheCount = {
@@ -728,34 +997,51 @@ export async function runBackgroundHarvest(
             queuedForCache++;
             queued = true;
           } catch {
-            // If TorBox plan doesn't support Usenet or rejects NZB, disable Usenet for rest of this run & try torrent
             usenetAllowed = false;
           }
         }
       }
 
-      // 3b. Fallback: try seeded torrent auto-cache on TorBox
+      // 3b. Seeded torrent auto-cache on TorBox AND/OR Real-Debrid
       if (!queued && config.enableTorrents) {
         const bestTorrent = pickBestAutoCacheCandidate(knabenHits);
         if (bestTorrent?.magnetUrl) {
-          try {
-            const torboxId = await torbox.createTorrent(bestTorrent.magnetUrl);
-            library.pendingCache.push({
-              sceneId: entry.addonId,
-              protocol: 'torrent',
-              torboxId,
-              record: toVerifiedRecord(entry.item, 'torbox', entry.popScore),
-              queuedAt: now,
-            });
-            library.dailyCacheCount = {
-              date: today,
-              count: getDailyCacheCount(library, today) + 1,
-            };
-            activeDownloads++;
-            queuedForCache++;
-            queued = true;
-          } catch {
-            // Non-fatal
+          if (useTorbox) {
+            try {
+              const torboxId = await torbox.createTorrent(bestTorrent.magnetUrl);
+              library.pendingCache.push({
+                sceneId: entry.addonId,
+                protocol: 'torrent',
+                torboxId,
+                record: toVerifiedRecord(entry.item, 'torbox', entry.popScore, entry.isFavPerf),
+                queuedAt: now,
+              });
+              library.dailyCacheCount = {
+                date: today,
+                count: getDailyCacheCount(library, today) + 1,
+              };
+              activeDownloads++;
+              queuedForCache++;
+              queued = true;
+            } catch {
+              // Fall through to Real-Debrid
+            }
+          }
+          if (!queued && useRd) {
+            try {
+              const rdId = await realDebrid.addMagnet(bestTorrent.magnetUrl);
+              await realDebrid.selectFiles(rdId, 'all').catch(() => undefined);
+              newlyVerified.push(toVerifiedRecord(entry.item, 'rd', entry.popScore, entry.isFavPerf));
+              library.dailyCacheCount = {
+                date: today,
+                count: getDailyCacheCount(library, today) + 1,
+              };
+              added++;
+              queuedForCache++;
+              queued = true;
+            } catch {
+              // Non-fatal
+            }
           }
         }
       }
@@ -772,7 +1058,7 @@ export async function runBackgroundHarvest(
     rejected++;
   }
 
-  // Merge newly verified scenes at front, deduplicate, and cap at MAX_LIBRARY_SCENES
+  // Merge newly verified scenes at front, deduplicate, and cap at MAX_LIBRARY_SCENES (1,500)
   const seenFinal = new Set<string>();
   const mergedScenes: VerifiedSceneRecord[] = [];
   for (const s of [...newlyVerified, ...library.scenes]) {

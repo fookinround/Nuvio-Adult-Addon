@@ -223,6 +223,7 @@ describe('queryBuilder', () => {
       'Grandmams Sarah Nowakova',
       'Grandmams 26.12.05',
       '26.12.05 Sarah Nowakova',
+      'Sarah Nowakova horny granny orgasms hard',
     ]);
     expect(waves.wave2).toContain('Grandmams Sporting Terry');
     expect(
