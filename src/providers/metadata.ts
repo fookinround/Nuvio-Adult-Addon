@@ -652,26 +652,53 @@ export class MetadataService {
   async listScenesByTag(opts: { tag?: string; page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const tag = opts.tag?.trim() || 'MILF';
-    const cacheKey = `v5:tag:scenes:${filter}:${tag.toLowerCase()}:${opts.page ?? 1}`;
+    const page = opts.page ?? 1;
+    const cacheKey = `v6:tag:scenes:favfirst:${filter}:${tag.toLowerCase()}:${page}`;
 
     return withEdgeCache(cacheKey, 900, async () => {
       if (this.stash.isConfigured) {
         try {
           const tagId = await this.resolveStashTagId(tag);
-          const items = await this.stash.listScenes({
-            page: opts.page,
-            perPage: 60,
-            tagId: tagId || undefined,
-            q: tagId ? undefined : tag,
-            sort: 'TRENDING',
-          });
-          const allowed = this.filterAndBoostHomeScenes(items, filter);
-          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
+          const tagQuery = tagId ? { tagId } : { q: tag };
+
+          // 1. Pull matching scenes from Favorite Performers & Favorite Studios FIRST (not global trending!)
+          const [favPopular, favRecent] = await Promise.all([
+            this.stash
+              .listScenes({ page, perPage: 45, favorites: 'ALL', sort: 'POPULARITY', ...tagQuery })
+              .catch(() => []),
+            this.stash
+              .listScenes({ page, perPage: 35, favorites: 'ALL', sort: 'DATE', ...tagQuery })
+              .catch(() => []),
+          ]);
+
+          const mergedFavs: NormalizedMediaItem[] = [];
+          const seenIds = new Set<string>();
+          for (const item of [...favPopular, ...favRecent]) {
+            if (!seenIds.has(item.id)) {
+              seenIds.add(item.id);
+              mergedFavs.push(item);
+            }
+          }
+
+          const favAllowed = this.filterAndBoostHomeScenes(mergedFavs, filter);
+
+          // 2. Only if favorites have fewer than 25 scenes for this tag, backfill remaining slots by POPULARITY
+          if (favAllowed.length < 25) {
+            const extra = await this.stash
+              .listScenes({ page, perPage: 45, sort: 'POPULARITY', ...tagQuery })
+              .catch(() => []);
+            const favAddonIds = new Set(favAllowed.map((s) => buildAddonId(s.source, s.kind, s.id)));
+            const backfill = this.filterAndBoostHomeScenes(extra, filter, favAddonIds);
+            const combined = capPerformerRepetition([...favAllowed, ...backfill], 2).slice(0, 25);
+            if (combined.length > 0) return combined.map(mediaItemToMetaPreview);
+          }
+
+          if (favAllowed.length > 0) return favAllowed.map(mediaItemToMetaPreview);
         } catch {
           // Fall through to TPDB text search
         }
       }
-      return this.listScenes({ page: opts.page, q: tag });
+      return this.listScenes({ page, q: tag });
     });
   }
 
