@@ -731,26 +731,61 @@ export class MetadataService {
   async listFavoritePerformers(opts: { page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const femaleOnly = filter === 'straight';
-    const cacheKey = `v5:fav:performers:az:${filter}:${opts.page ?? 1}`;
+    const page = opts.page ?? 1;
+    const poolCacheKey = `v6:fav:performers:pool:${filter}`;
 
-    return withEdgeCache(cacheKey, 300, async () => {
+    const pool = await withEdgeCache<MetaPreview[]>(poolCacheKey, 300, async () => {
       if (!this.stash.isConfigured) return [];
       try {
-        const items = await this.stash.listPerformers({
-          page: opts.page,
-          perPage: 50,
+        const firstPage = await this.stash.listPerformers({
+          page: 1,
+          perPage: 100,
           femaleOnly,
           isFavorite: true,
         });
-        return items
+        let all = firstPage;
+        if (firstPage.length >= 100) {
+          const secondPage = await this.stash
+            .listPerformers({
+              page: 2,
+              perPage: 100,
+              femaleOnly,
+              isFavorite: true,
+            })
+            .catch(() => []);
+          const seen = new Set(all.map((p) => p.id));
+          for (const p of secondPage) {
+            if (!seen.has(p.id)) {
+              seen.add(p.id);
+              all.push(p);
+            }
+          }
+        }
+        return all
           .filter((p) => isAllowedPerformer(p, filter))
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .slice(0, 25)
           .map(performerToMetaPreview);
       } catch {
         return [];
       }
     });
+
+    if (pool.length === 0) return [];
+
+    // Rotate shuffle order every 30 seconds so every visit/refresh shows a fresh mix
+    // across ALL favorite performers while keeping page 1/2/3 pagination duplicate-free.
+    const shuffled = [...pool];
+    let seed = Math.floor(Date.now() / 30_000) || 1;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(nextRand() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
+    const start = (page - 1) * 25;
+    return shuffled.slice(start, start + 25);
   }
 
   async listFavoriteStudios(opts: { page?: number }): Promise<MetaPreview[]> {
