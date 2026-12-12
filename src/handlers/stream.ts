@@ -63,7 +63,7 @@ export async function handleStream(
     config.enableEasynews && config.easynewsUsername && config.easynewsPassword
   );
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v4:search:${id}`, 300, async () => {
+  const allResults = await withEdgeCache<IndexerResult[]>(`v5:search:${id}`, 300, async () => {
     const collected: IndexerResult[] = [];
 
     for (let i = 0; i < queries.length; i++) {

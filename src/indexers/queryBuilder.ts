@@ -51,14 +51,37 @@ function isFemale(gender?: string): boolean {
   return g === 'FEMALE' || g === 'F' || g === 'WOMAN';
 }
 
+function pickPrimaryPerformerObj(item: NormalizedMediaItem) {
+  return item.performers.find((p) => isFemale(p.gender)) || item.performers[0];
+}
+
 function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
-  const female = item.performers.find((p) => isFemale(p.gender));
-  return (female || item.performers[0])?.name?.trim();
+  const perf = pickPrimaryPerformerObj(item);
+  if (!perf) return undefined;
+
+  const normTitle = cleanToken(item.title);
+  // If one of the performer's StashDB aliases appears directly in the scene title (e.g. "Pixel Pixie" for "Charice Pixel Pixie"), prefer it
+  const aliases = (perf.aliases || [])
+    .map((a) => a.trim())
+    .filter((a) => a.length >= 3);
+  const aliasInTitle = aliases.find((a) => normTitle.includes(cleanToken(a)));
+  if (aliasInTitle) return aliasInTitle;
+
+  const name = perf.name.trim();
+  const words = name.split(/\s+/);
+  // For 3+ word StashDB names (e.g. "Charice Pixel Pixie"), check if the last 2 words appear in the title
+  if (words.length >= 3) {
+    const lastTwo = words.slice(-2).join(' ');
+    if (normTitle.includes(cleanToken(lastTwo))) return lastTwo;
+  }
+
+  return name;
 }
 
 /**
- * Generates up to 4 tiered search queries tailored for real-world adult Usenet & torrent naming:
+ * Generates up to 5 tiered search queries tailored for real-world adult Usenet & torrent naming:
  * e.g. `AuntJudysXXX.26.12.04.Dee.Williams.XXX.1080p.MP4-WRB`
+ * or `GrandMams.26.12.05.Sarah.Nowakova.Solo.XXX.2160p` (alias-credited releases)
  */
 export function buildSearchQueries(item: NormalizedMediaItem): string[] {
   const queries: string[] = [];
@@ -83,22 +106,27 @@ export function buildSearchQueries(item: NormalizedMediaItem): string[] {
   const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
-    // Tier 1: Concatenated Studio + Female Performer (matches `AuntJudysXXX.26.12.04.Dee.Williams` even with date drift)
+    // Tier 1: Concatenated Studio + Female Performer (matches even with date drift)
     if (studioCompact && primaryPerformer) {
       pushUnique(`${studioCompact} ${primaryPerformer}`);
     }
 
-    // Tier 2: Date + Female Performer (matches even when network/sub-site name differs)
+    // Tier 2: Concatenated Studio + Date (matches even when the studio credits a different performer alias!)
+    if (studioCompact && shortDate) {
+      pushUnique(`${studioCompact} ${shortDate}`);
+    }
+
+    // Tier 3: Date + Female Performer (matches even when network/sub-site name differs)
     if (shortDate && primaryPerformer) {
       pushUnique(`${shortDate} ${primaryPerformer}`);
     }
 
-    // Tier 3: Female Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
+    // Tier 4: Female Performer alone (broad net; scoreCandidate strictly filters by studio/date/title)
     if (primaryPerformer) {
       pushUnique(primaryPerformer);
     }
 
-    // Tier 4: Compact Studio + Short Title (fallback when performer is missing or title-based release)
+    // Tier 5: Compact Studio + Short Title (fallback when performer is missing or title-based release)
     if (studioCompact && shortTitle) {
       pushUnique(`${studioCompact} ${shortTitle}`);
     } else if (shortTitle) {
@@ -113,7 +141,7 @@ export function buildSearchQueries(item: NormalizedMediaItem): string[] {
     if (item.title) pushUnique(item.title);
   }
 
-  return queries.slice(0, 4);
+  return queries.slice(0, 5);
 }
 
 export function parseReleaseInfo(title: string): {
@@ -208,12 +236,25 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
 
-  // Performer match: strongly weight female lead performer(s) over male co-stars
+  // Performer match: strongly weight female lead performer(s) over male co-stars (including aliases)
   let femaleHits = 0;
   let otherHits = 0;
   for (const performer of item.performers) {
-    const pTokens = tokenize(performer.name);
-    if (pTokens.length > 0 && pTokens.every((t) => normRelease.includes(t))) {
+    const candidateNames = [performer.name, ...(performer.aliases || [])].filter(
+      (n) => n && n.trim().length >= 3
+    );
+    const matched = candidateNames.some((cand) => {
+      const pTokens = tokenize(cand);
+      if (pTokens.length === 0) return false;
+      if (pTokens.every((t) => normRelease.includes(t))) return true;
+      // For 3+ word names (e.g. "Charice Pixel Pixie"), matching 2+ distinct words counts
+      if (pTokens.length >= 3) {
+        const hits = pTokens.filter((t) => normRelease.includes(t)).length;
+        if (hits >= 2) return true;
+      }
+      return false;
+    });
+    if (matched) {
       if (isFemale(performer.gender) || !performer.gender) {
         femaleHits += 1;
       } else {
