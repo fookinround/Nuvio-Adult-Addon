@@ -673,10 +673,13 @@ export class MetadataService {
 
           const mergedFavs: NormalizedMediaItem[] = [];
           const seenIds = new Set<string>();
-          for (const item of [...favPopular, ...favRecent]) {
-            if (!seenIds.has(item.id)) {
-              seenIds.add(item.id);
-              mergedFavs.push(item);
+          const maxLen = Math.max(favPopular.length, favRecent.length);
+          for (let i = 0; i < maxLen; i++) {
+            for (const item of [favPopular[i], favRecent[i]]) {
+              if (item && !seenIds.has(item.id)) {
+                seenIds.add(item.id);
+                mergedFavs.push(item);
+              }
             }
           }
 

@@ -71,7 +71,7 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'stash-row-milf') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'MILF', page });
+    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Mature', page });
     return { metas };
   }
 
