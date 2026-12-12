@@ -189,7 +189,7 @@ export class StashDbClient {
       direction: 'DESC',
     };
     if (opts.q) input.text = opts.q;
-    if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES', depth: 1 };
+    if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES' };
     if (opts.performerId) input.performers = { value: [opts.performerId], modifier: 'INCLUDES' };
     if (opts.tagIds && opts.tagIds.length > 0) {
       input.tags = { value: opts.tagIds, modifier: 'INCLUDES' };

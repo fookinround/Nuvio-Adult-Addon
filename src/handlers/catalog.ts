@@ -96,7 +96,7 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'stash-tags') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre, page });
+    const metas = await metadata.listScenesByTag({ tag: extra.search || extra.genre, page });
     return { metas };
   }
 

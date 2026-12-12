@@ -117,9 +117,62 @@ function capPerformerRepetition(items: NormalizedMediaItem[], maxPerPerformer = 
   return result;
 }
 
+const FILLER_DISPLAY_TAGS = new Set([
+  'hardcore',
+  'vaginal',
+  'vaginal sex',
+  'sex',
+  'caucasian',
+  'white',
+  'average',
+  'shaved',
+  'shaved pussy',
+  'trimmed',
+  'trimmed pussy',
+  'indoors',
+  'bedroom',
+  'couch',
+  'sofa',
+  'bed',
+  'straight',
+  'heterosexual',
+  'one on one',
+  '1 on 1',
+  'athletic',
+  'medium tits',
+  'tattoos',
+  'tattoo',
+  'piercing',
+  'piercings',
+]);
+
+/**
+ * Surfaces meaningful, descriptive tags first (filtering out generic filler like "Indoors" or "Caucasian")
+ * so Nuvio's 4-tag Detail Hero strip and Tags line are genuinely useful.
+ */
+export function prioritizeDisplayTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const primary: string[] = [];
+  const fallback: string[] = [];
+  for (const raw of tags) {
+    const t = raw.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (FILLER_DISPLAY_TAGS.has(key)) {
+      fallback.push(t);
+    } else {
+      primary.push(t);
+    }
+  }
+  return primary.length > 0 ? primary : fallback;
+}
+
 export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
   const females = femaleOnlyPerformers(item.performers);
   const title = item.kind === 'jav' && item.code ? `[${item.code}] ${item.title}` : cleanSceneTitle(item.title);
+  const displayTags = prioritizeDisplayTags(item.tags);
   const summaryParts = [
     item.site?.name,
     item.date,
@@ -136,16 +189,18 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
     background: frameHeroBackdropUrl(item.background || item.poster),
     description: summaryParts.join(' • ') || item.description,
     releaseInfo: item.date || undefined,
-    genres: [
-      ...(item.site?.name ? [item.site.name] : []),
-      ...item.tags.slice(0, 5),
-    ],
+    genres: displayTags.length
+      ? displayTags.slice(0, 6)
+      : item.site?.name
+        ? [item.site.name]
+        : [],
   };
 }
 
 export function mediaItemToMetaDetail(item: NormalizedMediaItem): MetaDetail {
   const preview = mediaItemToMetaPreview(item);
   const females = femaleOnlyPerformers(item.performers);
+  const displayTags = prioritizeDisplayTags(item.tags);
   const links: MetaLink[] = [];
 
   if (item.site) {
@@ -162,7 +217,7 @@ export function mediaItemToMetaDetail(item: NormalizedMediaItem): MetaDetail {
       url: `stremio:///search?search=${encodeURIComponent(performer.name)}`,
     });
   }
-  for (const tag of item.tags.slice(0, 6)) {
+  for (const tag of displayTags.slice(0, 10)) {
     links.push({
       name: tag,
       category: 'Genres',
@@ -177,6 +232,9 @@ export function mediaItemToMetaDetail(item: NormalizedMediaItem): MetaDetail {
   if (rt) descParts.push(`Runtime: ${rt}`);
   if (females.length) {
     descParts.push(`Cast: ${females.map((p) => p.name).join(', ')}`);
+  }
+  if (displayTags.length) {
+    descParts.push(`Tags: ${displayTags.slice(0, 12).join(', ')}`);
   }
   if (item.description) descParts.push(`\n${item.description}`);
 
@@ -811,7 +869,7 @@ export class MetadataService {
     if (!parsed) return null;
     const filter = this.config.contentFilter;
 
-    return withEdgeCache(`v4:meta:${filter}:${addonId}`, 1800, async () => {
+    return withEdgeCache(`v5:meta:${filter}:${addonId}`, 1800, async () => {
       if (parsed.kind === 'scene' || parsed.kind === 'movie' || parsed.kind === 'jav') {
         const item = await this.getMediaItem(addonId);
         return item ? mediaItemToMetaDetail(item) : null;
@@ -821,7 +879,7 @@ export class MetadataService {
         if (parsed.source === 'tpdb' && this.tpdb.isConfigured) {
           const [performer, scenes] = await Promise.all([
             this.tpdb.getPerformer(parsed.rawId),
-            this.tpdb.listScenes({ performerId: parsed.rawId, perPage: 60 }),
+            this.tpdb.listScenes({ performerId: parsed.rawId, perPage: 60 }).catch(() => []),
           ]);
           const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return performer ? performerToMetaDetail(performer, filtered) : null;
@@ -829,7 +887,7 @@ export class MetadataService {
         if (parsed.source === 'stash' && this.stash.isConfigured) {
           const [performer, scenes] = await Promise.all([
             this.stash.getPerformer(parsed.rawId),
-            this.stash.listScenes({ performerId: parsed.rawId, perPage: 60, sort: 'DATE' }),
+            this.stash.listScenes({ performerId: parsed.rawId, perPage: 60, sort: 'DATE' }).catch(() => []),
           ]);
           const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return performer ? performerToMetaDetail(performer, filtered) : null;
@@ -840,7 +898,7 @@ export class MetadataService {
         if (parsed.source === 'tpdb' && this.tpdb.isConfigured) {
           const [site, scenes] = await Promise.all([
             this.tpdb.getSite(parsed.rawId),
-            this.tpdb.listScenes({ siteId: parsed.rawId, perPage: 60 }),
+            this.tpdb.listScenes({ siteId: parsed.rawId, perPage: 60 }).catch(() => []),
           ]);
           const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return site ? siteToMetaDetail(site, filtered) : null;
@@ -848,7 +906,7 @@ export class MetadataService {
         if (parsed.source === 'stash' && this.stash.isConfigured) {
           const [site, scenes] = await Promise.all([
             this.stash.getStudio(parsed.rawId),
-            this.stash.listScenes({ studioId: parsed.rawId, perPage: 60, sort: 'DATE' }),
+            this.stash.listScenes({ studioId: parsed.rawId, perPage: 60, sort: 'DATE' }).catch(() => []),
           ]);
           const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return site ? siteToMetaDetail(site, filtered) : null;
