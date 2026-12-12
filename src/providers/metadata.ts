@@ -8,6 +8,7 @@ import type {
 } from '../types/metadata';
 import type { MetaDetail, MetaLink, MetaPreview, VideoEpisode } from '../types/stremio';
 import { withEdgeCache } from '../utils/cache';
+import { filterInstantPlayableScenes } from '../utils/playability';
 import {
   getTopPreferenceTags,
   getTopWatchedPerformerIds,
@@ -653,9 +654,13 @@ export class MetadataService {
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
       .map((x) => x.item);
 
-    // Rotate the top 40 personalized picks on a 30s seed so Recommended & Hero stay fresh every open
+    // Require verified Easynews or cached Debrid stream before showing in Recommended For You
     const topPool = capPerformerRepetition(scored, 2).slice(0, 40);
-    const rotated = this.rotateShuffle(topPool, 30_000, 17).slice(0, 25);
+    const verified = await filterInstantPlayableScenes(topPool, this.config, {
+      maxProbes: 16,
+      limit: 25,
+    });
+    const rotated = this.rotateShuffle(verified, 30_000, 17).slice(0, 25);
     return rotated.map(mediaItemToMetaPreview);
   }
 
@@ -711,7 +716,12 @@ export class MetadataService {
     if (pool.length === 0) return [];
     const rotated = this.rotateShuffle(pool, 30_000, 31);
     const start = (page - 1) * 25;
-    return rotated.slice(start, start + 25).map(mediaItemToMetaPreview);
+    const slice = rotated.slice(start, start + 35);
+    const verified = await filterInstantPlayableScenes(slice, this.config, {
+      maxProbes: 16,
+      limit: 25,
+    });
+    return verified.map(mediaItemToMetaPreview);
   }
 
   async listScenesByTag(opts: {
@@ -779,8 +789,15 @@ export class MetadataService {
     });
 
     if (items.length > 0) {
-      const ordered = favOnly && page === 1 ? this.rotateShuffle(items, 30_000, tag.length + 7) : items;
-      return ordered.map(mediaItemToMetaPreview);
+      if (favOnly) {
+        const verified = await filterInstantPlayableScenes(items, this.config, {
+          maxProbes: 16,
+          limit: 25,
+        });
+        const ordered = page === 1 ? this.rotateShuffle(verified, 30_000, tag.length + 7) : verified;
+        return ordered.map(mediaItemToMetaPreview);
+      }
+      return items.map(mediaItemToMetaPreview);
     }
     if (favOnly) return [];
     return this.listScenes({ page, q: tag });

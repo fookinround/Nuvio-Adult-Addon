@@ -55,6 +55,7 @@ export async function searchEasynews(opts: {
   password: string;
   query: string;
   mediaItem: NormalizedMediaItem;
+  timeoutMs?: number;
 }): Promise<IndexerResult[]> {
   if (!opts.username || !opts.password) return [];
   const cleanQ = normalizeEasynewsQuery(opts.query);
@@ -79,7 +80,7 @@ export async function searchEasynews(opts: {
   url.searchParams.set('vv', '1');
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5500);
 
   try {
     const res = await fetch(url.toString(), {
