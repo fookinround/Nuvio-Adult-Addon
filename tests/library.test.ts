@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { IndexerResult } from '../src/types/metadata';
 import {
   advanceHarvestCursor,
+  canQueueMoreAutoCache,
   emptyVerifiedLibrary,
+  pickBestAutoCacheCandidate,
+  reconcilePendingCacheJobs,
   recordMatchesTagGroup,
   selectEndlessShuffleFromLibrary,
   selectLongScenesFromLibrary,
@@ -97,5 +101,49 @@ describe('KV Verified Playable Library selectors & cursor', () => {
     const recs = selectRecommendedFromLibrary(lib, profile, new Set(), 1);
     expect(recs).toHaveLength(2);
     expect(recs.map((r) => r.id)).toContain('stash:scene:fav');
+  });
+
+  it('enforces daily cap (15/day) and active TorBox slot guardrail (< 3)', () => {
+    const lib = emptyVerifiedLibrary();
+    lib.dailyCacheCount = { date: '2026-12-12', count: 14 };
+    expect(canQueueMoreAutoCache(lib, 2, '2026-12-12', 15)).toBe(true);
+    expect(canQueueMoreAutoCache(lib, 3, '2026-12-12', 15)).toBe(false);
+
+    lib.dailyCacheCount = { date: '2026-12-12', count: 15 };
+    expect(canQueueMoreAutoCache(lib, 0, '2026-12-12', 15)).toBe(false);
+    // Resets automatically on a new day
+    expect(canQueueMoreAutoCache(lib, 0, '2026-12-13', 15)).toBe(true);
+  });
+
+  it('picks 1080p high-confidence non-compilation auto-cache candidate and enforces seeders >= 2', () => {
+    const candidates: IndexerResult[] = [
+      { title: 'Compilation Pack 1080p', protocol: 'usenet', indexer: 'NZBFinder', downloadUrl: 'https://x/1', sizeBytes: 2e9, resolution: '1080p', matchScore: 95, isCompilation: true },
+      { title: 'Low Seed Torrent', protocol: 'torrent', indexer: 'Knaben', magnetUrl: 'magnet:?xt=1', seeders: 1, sizeBytes: 2e9, resolution: '1080p', matchScore: 90 },
+      { title: 'Good 720p NZB', protocol: 'usenet', indexer: 'NZBFinder', downloadUrl: 'https://x/2', sizeBytes: 1e9, resolution: '720p', matchScore: 85 },
+      { title: 'Best 1080p NZB', protocol: 'usenet', indexer: 'NZBFinder', downloadUrl: 'https://x/3', sizeBytes: 2e9, resolution: '1080p', matchScore: 80 },
+    ];
+    expect(pickBestAutoCacheCandidate(candidates)?.title).toBe('Best 1080p NZB');
+  });
+
+  it('reconciles pending TorBox jobs: promotes ready, keeps active, cleans stalled > 30 min', () => {
+    const now = 1_700_000_000_000;
+    const rec = reconcilePendingCacheJobs({
+      now,
+      pending: [
+        { sceneId: 'stash:scene:ready', protocol: 'usenet', torboxId: 101, record: makeRecord({ id: 'stash:scene:ready' }), queuedAt: now - 5 * 60_000 },
+        { sceneId: 'stash:scene:active', protocol: 'usenet', torboxId: 102, record: makeRecord({ id: 'stash:scene:active' }), queuedAt: now - 5 * 60_000 },
+        { sceneId: 'stash:scene:stalled', protocol: 'torrent', torboxId: 201, record: makeRecord({ id: 'stash:scene:stalled' }), queuedAt: now - 35 * 60_000 },
+      ],
+      usenetList: [
+        { id: 101, name: 'Ready NZB', download_finished: true, progress: 1 },
+        { id: 102, name: 'Active NZB', download_state: 'downloading', progress: 0.4 },
+      ],
+      torrentList: [
+        { id: 201, name: 'Stalled Torrent', download_state: 'downloading', progress: 0.1 },
+      ],
+    });
+    expect(rec.promoted.map((r) => r.id)).toEqual(['stash:scene:ready']);
+    expect(rec.stillPending.map((r) => r.sceneId)).toEqual(['stash:scene:active']);
+    expect(rec.stalledOrFailed.map((r) => r.sceneId)).toEqual(['stash:scene:stalled']);
   });
 });

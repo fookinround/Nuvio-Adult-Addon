@@ -227,4 +227,30 @@ export class TorBoxClient {
     }
     return json.data;
   }
+
+  async deleteUsenetDownload(usenetId: number): Promise<void> {
+    if (!this.isConfigured) return;
+    try {
+      await fetch(`${this.baseUrl}/usenet/controlusenetdownload`, {
+        method: 'POST',
+        headers: { ...this.authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ usenet_id: usenetId, operation: 'delete' }),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async deleteTorrent(torrentId: number): Promise<void> {
+    if (!this.isConfigured) return;
+    try {
+      await fetch(`${this.baseUrl}/torrents/controltorrent`, {
+        method: 'POST',
+        headers: { ...this.authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ torrent_id: torrentId, operation: 'delete' }),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
 }

@@ -257,6 +257,8 @@ app.get('/:config/admin/library-status', async (c) => {
     ok: true,
     totalVerified: lib.scenes.length,
     totalRejected: Object.keys(lib.rejectedIds).length,
+    pendingCount: lib.pendingCache.length,
+    dailyCacheCount: lib.dailyCacheCount,
     cursor: lib.cursor,
     updatedAt: lib.updatedAt,
   });
