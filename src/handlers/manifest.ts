@@ -117,6 +117,12 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       },
       {
         type: 'movie',
+        id: 'stash-endless-shuffle',
+        name: 'Endless Shuffle',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
         id: 'stash-recent-watched',
         name: 'Recently Watched',
         extra: [{ name: 'skip', isRequired: false }],
@@ -142,6 +148,12 @@ export function buildManifest(config: ResolvedConfig): Manifest {
         type: 'movie',
         id: 'stash-popular-scenes',
         name: 'Most Popular Favorites',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-niche-spotlight',
+        name: 'Spotlight Niche',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -174,11 +186,23 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       {
         type: 'movie',
         id: 'stash-row-lesbian',
-        name: 'Lesbian & Threesomes',
+        name: 'Threesomes & Group',
         extra: [
-          { name: 'genre', isRequired: false, options: ['Lesbian', 'Threesome', 'Group Sex', 'Massage'] },
+          { name: 'genre', isRequired: false, options: ['Threesome', 'Group Sex', 'Foursome', 'Lesbian'] },
           { name: 'skip', isRequired: false },
         ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-throwbacks',
+        name: 'Throwback Gems (2012–2021)',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-long-scenes',
+        name: 'Long Scenes (40+ Min)',
+        extra: [{ name: 'skip', isRequired: false }],
       },
       {
         type: 'movie',
@@ -253,7 +277,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.4.0',
+    version: '1.5.0',
     name: config.addonName,
     description:
       'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',

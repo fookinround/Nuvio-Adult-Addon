@@ -1,6 +1,16 @@
 import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
+import {
+  loadVerifiedLibrary,
+  selectDynamicNicheSpotlight,
+  selectEndlessShuffleFromLibrary,
+  selectLongScenesFromLibrary,
+  selectPopularFromLibrary,
+  selectRecommendedFromLibrary,
+  selectTagFromLibrary,
+  selectThrowbacksFromLibrary,
+} from '../utils/library';
 import { loadTasteProfile } from '../utils/profile';
 
 export interface ParsedExtra {
@@ -38,8 +48,22 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'stash-recommended') {
-    const profile = await loadTasteProfile(kv);
+    const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    if (library.scenes.length >= 20) {
+      const exclude = new Set(profile.watchedIds);
+      const metas = selectRecommendedFromLibrary(library, profile, exclude, page);
+      if (metas.length > 0) return { metas };
+    }
     const metas = await metadata.listRecommendedScenes({ profile, page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-endless-shuffle') {
+    const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    if (library.scenes.length > 0) {
+      return { metas: selectEndlessShuffleFromLibrary(library, profile, page) };
+    }
+    const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas };
   }
 
@@ -61,43 +85,60 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'stash-popular-scenes') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length >= 20) {
+      return { metas: selectPopularFromLibrary(library, page) };
+    }
     const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas };
   }
 
-  if (type === 'movie' && catalogId === 'stash-row-milf') {
-    const metas = await metadata.listScenesByTag({
-      tag: extra.genre || 'Mature',
-      page,
-      favoritesOnly: true,
-    });
+  if (type === 'movie' && catalogId === 'stash-niche-spotlight') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return { metas: selectDynamicNicheSpotlight(library, page) };
+    }
+    const metas = await metadata.listScenesByTag({ tag: 'Creampie', page, favoritesOnly: true });
     return { metas };
   }
 
-  if (type === 'movie' && catalogId === 'stash-row-busty') {
-    const metas = await metadata.listScenesByTag({
-      tag: extra.genre || 'Big Tits',
-      page,
-      favoritesOnly: true,
-    });
-    return { metas };
+  if (type === 'movie' && catalogId === 'stash-throwbacks') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return { metas: selectThrowbacksFromLibrary(library, page) };
+    }
+    return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-row-anal') {
-    const metas = await metadata.listScenesByTag({
-      tag: extra.genre || 'Anal',
-      page,
-      favoritesOnly: true,
-    });
-    return { metas };
+  if (type === 'movie' && catalogId === 'stash-long-scenes') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return { metas: selectLongScenesFromLibrary(library, page) };
+    }
+    return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-row-lesbian') {
-    const metas = await metadata.listScenesByTag({
-      tag: extra.genre || 'Lesbian',
-      page,
-      favoritesOnly: true,
-    });
+  if (
+    type === 'movie' &&
+    ['stash-row-milf', 'stash-row-busty', 'stash-row-anal', 'stash-row-lesbian'].includes(catalogId)
+  ) {
+    const defaultTag =
+      catalogId === 'stash-row-milf'
+        ? 'Mature'
+        : catalogId === 'stash-row-busty'
+          ? 'Big Tits'
+          : catalogId === 'stash-row-anal'
+            ? 'Anal'
+            : 'Threesome';
+    const tag = extra.genre || defaultTag;
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length >= 20) {
+      const fromKv = selectTagFromLibrary(library, tag, page);
+      if (fromKv.length >= 10 || page > 1) {
+        return { metas: fromKv };
+      }
+    }
+    const metas = await metadata.listScenesByTag({ tag, page, favoritesOnly: true });
     return { metas };
   }
 

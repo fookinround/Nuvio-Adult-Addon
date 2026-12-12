@@ -9,6 +9,7 @@ import { handleResolve } from './handlers/resolve';
 import { handleStream } from './handlers/stream';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
+import { loadVerifiedLibrary, runBackgroundHarvest } from './utils/library';
 import { ackBackupQueueItems, loadTasteProfile, recordScenePlay } from './utils/profile';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -238,4 +239,34 @@ async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: st
 app.get('/resolve/:protocol/:token', (c) => serveResolve(c));
 app.get('/:config/resolve/:protocol/:token', (c) => serveResolve(c, c.req.param('config')));
 
-export default app;
+// Private background library warmer & status (protected by ACCESS_TOKEN)
+app.post('/:config/admin/warm', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const maxProbesParam = Number.parseInt(c.req.query('max') || '18', 10);
+  const maxProbes = Number.isFinite(maxProbesParam) ? Math.min(24, Math.max(4, maxProbesParam)) : 18;
+  const res = await runBackgroundHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes });
+  return c.json({ ok: true, ...res });
+});
+
+app.get('/:config/admin/library-status', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const lib = await loadVerifiedLibrary(c.env.ADDON_PREFS);
+  return c.json({
+    ok: true,
+    totalVerified: lib.scenes.length,
+    totalRejected: Object.keys(lib.rejectedIds).length,
+    cursor: lib.cursor,
+    updatedAt: lib.updatedAt,
+  });
+});
+
+export default {
+  fetch: app.fetch,
+  request: app.request.bind(app),
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const config = resolveConfig(env, {});
+    ctx.waitUntil(runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 18 }));
+  },
+};
