@@ -7,7 +7,6 @@ import { buildManifest } from './handlers/manifest';
 import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
 import { handleStream } from './handlers/stream';
-import { buildPwaManifest, renderAppIconSvg, renderWebAppHtml } from './handlers/webapp';
 import type { Env, ResolvedConfig } from './types/config';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -163,46 +162,13 @@ app.get('/:config/stream/:type/:id', async (c) => {
   return c.json(res);
 });
 
-// Private iPad-first Streaming Web App (PWA) routes
-function serveWebApp(c: Context<{ Bindings: Env }>, rawConfigSegment?: string) {
-  const auth = getAuthorizedConfig(c, rawConfigSegment);
-  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const origin = new URL(c.req.url).origin;
-  return c.html(renderWebAppHtml(auth.config, origin, auth.prefix));
-}
-
-function servePwaManifest(c: Context<{ Bindings: Env }>, rawConfigSegment?: string) {
-  const auth = getAuthorizedConfig(c, rawConfigSegment);
-  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  return c.json(buildPwaManifest(auth.prefix), 200, {
-    'Content-Type': 'application/manifest+json; charset=utf-8',
-  });
-}
-
-function serveAppIcon(c: Context<{ Bindings: Env }>, rawConfigSegment?: string) {
-  const auth = getAuthorizedConfig(c, rawConfigSegment);
-  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  return c.body(renderAppIconSvg(), 200, {
-    'Content-Type': 'image/svg+xml; charset=utf-8',
-    'Cache-Control': 'public, max-age=86400',
-  });
-}
-
-app.get('/app', (c) => serveWebApp(c));
-app.get('/:config/app', (c) => serveWebApp(c, c.req.param('config')));
-app.get('/app/manifest.webmanifest', (c) => servePwaManifest(c));
-app.get('/:config/app/manifest.webmanifest', (c) => servePwaManifest(c, c.req.param('config')));
-app.get('/app/icon.svg', (c) => serveAppIcon(c));
-app.get('/:config/app/icon.svg', (c) => serveAppIcon(c, c.req.param('config')));
-
-// Lazy Debrid Resolve routes (TorBox Usenet/Torrents + Real-Debrid Torrents + Easynews)
+// Lazy Debrid Resolve routes (TorBox Usenet/Torrents + Real-Debrid Torrents)
 async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: string) {
   const auth = getAuthorizedConfig(c, rawConfigSegment);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
 
   const existingIdParam = c.req.query('id');
   const hopParam = c.req.query('hop');
-  const formatParam = c.req.query('format');
 
   const result = await handleResolve({
     config: auth.config,
@@ -214,9 +180,6 @@ async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: st
   });
 
   if (result.status === 302 && result.redirectUrl) {
-    if (formatParam === 'json') {
-      return c.json({ url: result.redirectUrl });
-    }
     return c.redirect(result.redirectUrl, 302);
   }
   return c.json({ error: result.message || 'Resolve failed' }, result.status as 400 | 403 | 410 | 502 | 503 | 202);

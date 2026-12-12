@@ -369,44 +369,6 @@ describe('Nuvio Adult Addon HTTP routes', () => {
     expect(resolveRes.headers.get('location')).toBe(
       'https://cdn.real-debrid.com/d/direct-rd-video.mp4'
     );
-
-    const resolveJsonRes = await app.request(`${rdStream!.url}?format=json`, {}, rdEnv);
-    expect(resolveJsonRes.status).toBe(200);
-    const resolveJson = (await resolveJsonRes.json()) as { url: string };
-    expect(resolveJson.url).toBe('https://cdn.real-debrid.com/d/direct-rd-video.mp4');
-  });
-
-  it('serves the private iPad Web App (PWA) behind ACCESS_TOKEN', async () => {
-    const unauth = await app.request('http://localhost/app', {}, baseEnv);
-    expect(unauth.status).toBe(401);
-
-    const appRes = await app.request('http://localhost/secret-token-123/app', {}, baseEnv);
-    expect(appRes.status).toBe(200);
-    const html = await appRes.text();
-    expect(html).toContain('Media Hub');
-    expect(html).toContain('apple-mobile-web-app-capable');
-    expect(html).toContain('outplayer://');
-    expect(html).toContain('vlc-x-callback://');
-    expect(html).toContain('infuse://');
-
-    const manifestRes = await app.request(
-      'http://localhost/secret-token-123/app/manifest.webmanifest',
-      {},
-      baseEnv
-    );
-    expect(manifestRes.status).toBe(200);
-    const pwa = (await manifestRes.json()) as { name: string; start_url: string; display: string };
-    expect(pwa.name).toBe('Media Hub');
-    expect(pwa.start_url).toBe('/secret-token-123/app');
-    expect(pwa.display).toBe('standalone');
-
-    const iconRes = await app.request(
-      'http://localhost/secret-token-123/app/icon.svg',
-      {},
-      baseEnv
-    );
-    expect(iconRes.status).toBe(200);
-    expect(iconRes.headers.get('content-type')).toContain('image/svg+xml');
   });
 });
 
