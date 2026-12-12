@@ -51,7 +51,7 @@ export async function searchApibay(
   url.searchParams.set('cat', '500'); // Adult / XXX
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 5500);
 
   try {
     const res = await fetch(url.toString(), {
@@ -89,6 +89,8 @@ export async function searchApibay(
         seeders,
         resolution: info.resolution,
         codec: info.codec,
+        container: info.container,
+        isCompilation: info.isCompilation,
         matchScore,
         cacheHash: infoHash,
       });
@@ -110,7 +112,7 @@ export async function searchKnaben(
   if (cleanQ.length < 3) return [];
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 5500);
 
   const releaseMs = mediaItem.date ? Date.parse(`${mediaItem.date.slice(0, 10)}T00:00:00Z`) : NaN;
   const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
@@ -169,6 +171,8 @@ export async function searchKnaben(
         seeders: hit.seeders ?? 0,
         resolution: info.resolution,
         codec: info.codec,
+        container: info.container,
+        isCompilation: info.isCompilation,
         matchScore,
         cacheHash: infoHash,
       });

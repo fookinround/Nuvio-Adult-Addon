@@ -7,7 +7,9 @@ import { buildManifest } from './handlers/manifest';
 import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
 import { handleStream } from './handlers/stream';
+import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
+import { ackBackupQueueItems, loadTasteProfile, recordScenePlay } from './utils/profile';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -16,7 +18,7 @@ app.use(
   '*',
   cors({
     origin: '*',
-    allowMethods: ['GET', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
   })
 );
@@ -91,7 +93,8 @@ app.get('/catalog/:type/:id/:extra', async (c) => {
     auth.config,
     c.req.param('type'),
     c.req.param('id').replace(/\.json$/i, ''),
-    c.req.param('extra')
+    c.req.param('extra'),
+    c.env.ADDON_PREFS
   );
   return c.json(res);
 });
@@ -102,7 +105,9 @@ app.get('/catalog/:type/:id', async (c) => {
   const res = await handleCatalog(
     auth.config,
     c.req.param('type'),
-    c.req.param('id').replace(/\.json$/i, '')
+    c.req.param('id').replace(/\.json$/i, ''),
+    undefined,
+    c.env.ADDON_PREFS
   );
   return c.json(res);
 });
@@ -114,7 +119,8 @@ app.get('/:config/catalog/:type/:id/:extra', async (c) => {
     auth.config,
     c.req.param('type'),
     c.req.param('id').replace(/\.json$/i, ''),
-    c.req.param('extra')
+    c.req.param('extra'),
+    c.env.ADDON_PREFS
   );
   return c.json(res);
 });
@@ -125,7 +131,9 @@ app.get('/:config/catalog/:type/:id', async (c) => {
   const res = await handleCatalog(
     auth.config,
     c.req.param('type'),
-    c.req.param('id').replace(/\.json$/i, '')
+    c.req.param('id').replace(/\.json$/i, ''),
+    undefined,
+    c.env.ADDON_PREFS
   );
   return c.json(res);
 });
@@ -162,7 +170,24 @@ app.get('/:config/stream/:type/:id', async (c) => {
   return c.json(res);
 });
 
-// Lazy Debrid Resolve routes (TorBox Usenet/Torrents + Real-Debrid Torrents)
+// Private Backup Queue routes (for weekly Mac Backup App — protected by ACCESS_TOKEN)
+app.get('/:config/backup/queue', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const profile = await loadTasteProfile(c.env.ADDON_PREFS);
+  return c.json({ count: profile.backupQueue.length, items: profile.backupQueue });
+});
+
+app.post('/:config/backup/ack', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as { ids?: string[] };
+  const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string') : [];
+  const res = await ackBackupQueueItems(c.env.ADDON_PREFS, ids);
+  return c.json({ ok: true, ...res });
+});
+
+// Lazy Debrid Resolve routes (Easynews + TorBox Cached + Real-Debrid)
 async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: string) {
   const auth = getAuthorizedConfig(c, rawConfigSegment);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
@@ -180,6 +205,31 @@ async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: st
   });
 
   if (result.status === 302 && result.redirectUrl) {
+    // Log play asynchronously in Cloudflare KV (0 ms playback latency)
+    const kv = c.env.ADDON_PREFS;
+    const payload = result.payload;
+    if (kv && payload?.sceneId) {
+      const logTask = (async () => {
+        const metaSvc = new MetadataService(auth.config);
+        const item = await metaSvc.getMediaItem(payload.sceneId!);
+        if (!item) return;
+        await recordScenePlay(kv, {
+          sceneId: payload.sceneId!,
+          preview: mediaItemToMetaPreview(item),
+          item,
+          protocol: payload.protocol,
+          url: payload.url,
+          magnet: payload.magnet,
+          releaseTitle: payload.title,
+        });
+      })().catch(() => undefined);
+
+      try {
+        c.executionCtx.waitUntil(logTask);
+      } catch {
+        // In unit tests without Cloudflare ExecutionContext, ignore
+      }
+    }
     return c.redirect(result.redirectUrl, 302);
   }
   return c.json({ error: result.message || 'Resolve failed' }, result.status as 400 | 403 | 410 | 502 | 503 | 202);

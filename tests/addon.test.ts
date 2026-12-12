@@ -46,8 +46,16 @@ describe('Nuvio Adult Addon HTTP routes', () => {
     expect(manifest.behaviorHints.adult).toBe(true);
     expect(manifest.catalogs.map((c) => c.id)).toEqual([
       'stash-fav-scenes',
-      'stash-fav-performers',
+      'stash-recommended',
+      'stash-recent-watched',
       'stash-fav-studios',
+      'stash-fav-performers',
+      'stash-latest-scenes',
+      'stash-row-milf',
+      'stash-popular-scenes',
+      'stash-row-busty',
+      'stash-row-anal',
+      'stash-row-lesbian',
       'tpdb-scenes',
       'stash-tags',
       'tpdb-studios',

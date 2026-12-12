@@ -175,6 +175,7 @@ export class StashDbClient {
     studioId?: string;
     performerId?: string;
     tagId?: string;
+    tagIds?: string[];
     sort?: 'TRENDING' | 'POPULARITY' | 'DATE';
     favorites?: 'ALL' | 'PERFORMER' | 'STUDIO';
   } = {}): Promise<NormalizedMediaItem[]> {
@@ -185,9 +186,13 @@ export class StashDbClient {
       direction: 'DESC',
     };
     if (opts.q) input.text = opts.q;
-    if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES' };
+    if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES', depth: 1 };
     if (opts.performerId) input.performers = { value: [opts.performerId], modifier: 'INCLUDES' };
-    if (opts.tagId) input.tags = { value: [opts.tagId], modifier: 'INCLUDES' };
+    if (opts.tagIds && opts.tagIds.length > 0) {
+      input.tags = { value: opts.tagIds, modifier: 'INCLUDES' };
+    } else if (opts.tagId) {
+      input.tags = { value: [opts.tagId], modifier: 'INCLUDES' };
+    }
     if (opts.favorites) input.favorites = opts.favorites;
 
     const data = await this.gql<{ queryScenes: { scenes: StashSceneRaw[] } }>(

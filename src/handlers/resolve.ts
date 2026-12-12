@@ -13,6 +13,7 @@ export interface ResolveResult {
   status: number;
   redirectUrl?: string;
   message?: string;
+  payload?: ResolveTokenPayload;
 }
 
 export async function handleResolve(opts: {
@@ -57,7 +58,7 @@ export async function handleResolve(opts: {
       config.easynewsUsername,
       config.easynewsPassword
     );
-    return { status: 302, redirectUrl: directUrl };
+    return { status: 302, redirectUrl: directUrl, payload };
   }
 
   const maxPolls = opts.maxPolls ?? 6;
@@ -85,7 +86,7 @@ export async function handleResolve(opts: {
         const info = await rd.getTorrentInfo(rdId);
         if (info.status === 'downloaded' && info.links && info.links.length > 0) {
           const directUrl = await rd.unrestrictLink(info.links[0]);
-          return { status: 302, redirectUrl: directUrl };
+          return { status: 302, redirectUrl: directUrl, payload };
         }
         if (['magnet_error', 'error', 'virus', 'dead'].includes(info.status)) {
           return { status: 502, message: `Real-Debrid torrent failed (${info.status})` };
@@ -156,7 +157,7 @@ export async function handleResolve(opts: {
             protocol === 'usenet'
               ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id)
               : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id);
-          return { status: 302, redirectUrl: cdnUrl };
+          return { status: 302, redirectUrl: cdnUrl, payload };
         }
       }
 

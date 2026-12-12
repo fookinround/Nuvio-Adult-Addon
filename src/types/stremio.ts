@@ -83,6 +83,13 @@ export interface MetaDetail extends MetaPreview {
     defaultVideoId?: string;
     hasScheduledVideos?: boolean;
   };
+  app_extras?: {
+    cast?: Array<{
+      name: string;
+      character?: string;
+      photo?: string;
+    }>;
+  };
 }
 
 export interface StreamBehaviorHints {

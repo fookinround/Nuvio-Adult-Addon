@@ -18,6 +18,7 @@ import { signPayload } from '../utils/crypto';
 
 export interface ResolveTokenPayload {
   protocol: 'usenet' | 'torrent' | 'rd' | 'easynews';
+  sceneId?: string;
   url?: string;
   magnet?: string;
   title: string;
@@ -99,7 +100,7 @@ export async function handleStream(
     return batches.flat();
   };
 
-  const allResults = await withEdgeCache<IndexerResult[]>(`v7:search:${id}`, 300, async () => {
+  const allResults = await withEdgeCache<IndexerResult[]>(`v8:search:${id}`, 300, async () => {
     const collected = await runQueriesInParallel(wave1);
 
     const instantHits = collected.filter((r) => r.protocol === 'easynews' && r.matchScore >= 50).length;
@@ -144,27 +145,29 @@ export async function handleStream(
     }
   }
 
-  const ranked = rankAndFilterResults(allResults, config).slice(0, 20);
+  const ranked = rankAndFilterResults(allResults, config);
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6-hour token validity
   const prefix = configPrefix ? `/${configPrefix}` : '';
 
-  const streams: Stream[] = [];
+  const easynewsStreams: Stream[] = [];
+  const torboxStreams: Stream[] = [];
+  const rdStreams: Stream[] = [];
+
   for (const candidate of ranked) {
-    const metaLine = [
+    const compactMeta = [
       `📦 ${formatBytes(candidate.sizeBytes)}`,
       candidate.codec ? `🎞️ ${candidate.codec}` : null,
-      `🔍 ${candidate.indexer}`,
-      candidate.protocol === 'torrent' && candidate.seeders !== undefined
-        ? `👤 ${candidate.seeders}`
-        : null,
+      candidate.container === 'mp4' ? 'MP4' : candidate.container === 'mkv' ? 'MKV' : null,
+      candidate.isCompilation ? '📚 Compilation' : null,
     ]
       .filter(Boolean)
-      .join('  •  ');
+      .join(' · ');
 
-    // Easynews instant Usenet stream
+    // 1. Easynews instant HTTPS stream
     if (candidate.protocol === 'easynews' && candidate.downloadUrl) {
       const enPayload: ResolveTokenPayload = {
         protocol: 'easynews',
+        sceneId: id,
         url: candidate.downloadUrl,
         title: candidate.title,
         exp,
@@ -172,9 +175,9 @@ export async function handleStream(
       const enToken = await signPayload(enPayload, config.signingSecret);
       const enResolveUrl = `${origin}${prefix}/resolve/easynews/${enToken}`;
 
-      streams.push({
+      easynewsStreams.push({
         name: `⚡ Easynews\n${candidate.resolution}`,
-        description: `${candidate.title}\n${metaLine}`,
+        description: `${compactMeta} · 🔍 Easynews`,
         url: enResolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -186,10 +189,11 @@ export async function handleStream(
       continue;
     }
 
-    // TorBox stream (Usenet or Torrent)
-    if (torbox.isConfigured || candidate.protocol === 'usenet') {
+    // 2. TorBox Cached stream ONLY (hide uncached Usenet NZBs & uncached TorBox torrents)
+    if (torbox.isConfigured && candidate.cached) {
       const payload: ResolveTokenPayload = {
         protocol: candidate.protocol,
+        sceneId: id,
         url: candidate.downloadUrl,
         magnet: candidate.magnetUrl,
         title: candidate.title,
@@ -197,13 +201,11 @@ export async function handleStream(
       };
       const token = await signPayload(payload, config.signingSecret);
       const resolveUrl = `${origin}${prefix}/resolve/${candidate.protocol}/${token}`;
-
-      const badge = candidate.cached ? '⚡' : '☁️';
       const protoLabel = candidate.protocol === 'usenet' ? 'Usenet' : 'Torrent';
 
-      streams.push({
-        name: `${badge} TorBox ${protoLabel}\n${candidate.resolution}`,
-        description: `${candidate.title}\n${metaLine}`,
+      torboxStreams.push({
+        name: `⚡ TorBox ${protoLabel}\n${candidate.resolution}`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer}`,
         url: resolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -214,12 +216,13 @@ export async function handleStream(
       });
     }
 
-    // Real-Debrid stream (Torrents only — RD does not support Usenet NZBs)
+    // 3. Real-Debrid torrent backup (below Easynews & TorBox Cached)
     if (useRd && candidate.protocol === 'torrent' && (candidate.magnetUrl || candidate.infoHash)) {
       const magnet =
         candidate.magnetUrl || `magnet:?xt=urn:btih:${candidate.infoHash}`;
       const rdPayload: ResolveTokenPayload = {
         protocol: 'rd',
+        sceneId: id,
         magnet,
         title: candidate.title,
         exp,
@@ -227,9 +230,9 @@ export async function handleStream(
       const rdToken = await signPayload(rdPayload, config.signingSecret);
       const rdResolveUrl = `${origin}${prefix}/resolve/rd/${rdToken}`;
 
-      streams.push({
+      rdStreams.push({
         name: `🎬 Real-Debrid\n${candidate.resolution}`,
-        description: `${candidate.title}\n${metaLine}`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer}`,
         url: rdResolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -241,5 +244,7 @@ export async function handleStream(
     }
   }
 
+  // Final order: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3, capped at Top 12
+  const streams = [...easynewsStreams, ...torboxStreams, ...rdStreams].slice(0, 12);
   return { streams };
 }

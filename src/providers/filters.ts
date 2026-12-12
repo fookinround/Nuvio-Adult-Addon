@@ -8,7 +8,25 @@ import type {
 const BLOCKED_KEYWORDS_REGEX =
   /\b(gay|gay\s*porn|homosexual|bareback|twink|twinks|yaoi|bara|trans|transgender|shemale|shemales|ladyboy|ladyboys|tgirl|t-girl|femboy|femboys|sissy|tranny|mtf|ftm|solo\s*male|male\s*solo|male\s*masturbation|bussy|transangels|transsensual|grooby|men\.com|sean\s*cody|bel\s*ami|helix\s*studios|corbin\s*fisher|next\s*door\s*studios|cockyboys|falcon\s*studios|lucas\s*entertainment|raging\s*stallion|active\s*duty|chaosmen|fratx|timtales|sketchysex|shemale\s*yum|ts\s*seduction|ts\s*factor|transfixed\s*ts)\b/i;
 
-function isFemaleGender(gender?: string): boolean {
+// Hard-blocked niches & teen/barely-legal tags per user preferences
+const BLOCKED_NICHE_REGEX =
+  /\b(cartoon|hentai|3d\s*porn|3d\s*animation|cgi|sfm|ai\s*generated|animated|watersports|golden\s*shower|piss|pissing|pee|peeing|scat|vomit|puke|torture|pain|blood|guro|bdsm|bondage|femdom|domination|cbt|whipping|shibari|hogtie|tied\s*up|gagged|foot\s*fetish|footjob|feet\s*fetish|toe\s*sucking|pregnant|pregnancy|lactation|lactating|breast\s*milk|teen|teens|teenager|barely\s*legal|18yo|18\s*year\s*old|19yo|19\s*year\s*old|schoolgirl|high\s*school|babysitter)\b/i;
+
+const SOLO_ONLY_REGEX = /\b(solo|solo\s*female|female\s*solo|masturbation|self\s*pleasure)\b/i;
+
+const BOOSTED_TASTE_PATTERNS: Array<{ regex: RegExp; weight: number }> = [
+  { regex: /\b(milf|mature|cougar|gilf|mom|stepmom)\b/i, weight: 20 },
+  { regex: /\b(natural\s*tits|busty|curvy|big\s*tits|big\s*natural|voluptuous)\b/i, weight: 15 },
+  { regex: /\b(blonde|blond|redhead|ginger)\b/i, weight: 12 },
+  { regex: /\b(group|group\s*sex|dp|double\s*penetration|threesome|foursome|gangbang|orgy)\b/i, weight: 15 },
+];
+
+export interface MediaFilterOptions {
+  minDurationSeconds?: number;
+  minYear?: number;
+}
+
+export function isFemaleGender(gender?: string): boolean {
   if (!gender) return false;
   const g = gender.trim().toUpperCase();
   return g === 'FEMALE' || g === 'F' || g === 'WOMAN';
@@ -55,20 +73,42 @@ export function isAllowedPerformer(
 export function isAllowedStudio(site: NormalizedSite, filter: ContentFilter): boolean {
   if (filter === 'all') return true;
   const text = [site.name, site.network, site.description].filter(Boolean).join(' ');
-  return !BLOCKED_KEYWORDS_REGEX.test(text);
+  if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
+  if (BLOCKED_NICHE_REGEX.test(text)) return false;
+  return true;
 }
 
 export function isAllowedMediaItem(
   item: NormalizedMediaItem,
-  filter: ContentFilter
+  filter: ContentFilter,
+  opts: MediaFilterOptions = {}
 ): boolean {
+  // Enforce 2012+ era floor when configured
+  const minYear = opts.minYear ?? 2012;
+  if (minYear > 0 && item.date && item.date.length >= 4) {
+    const year = Number.parseInt(item.date.slice(0, 4), 10);
+    if (!Number.isNaN(year) && year < minYear) return false;
+  }
+
+  // Enforce minimum scene duration (e.g. 900s = 15 min on Home & Discovery)
+  if (opts.minDurationSeconds && item.durationSeconds && item.durationSeconds > 0) {
+    if (item.durationSeconds < opts.minDurationSeconds) return false;
+  }
+
   if (filter === 'all') return true;
 
-  // Reject any scene whose studio, title, or tags match blocked gay/trans terms
   const text = [item.title, item.site?.name, item.site?.network, ...item.tags]
     .filter(Boolean)
     .join(' ');
+
   if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
+  if (BLOCKED_NICHE_REGEX.test(text)) return false;
+
+  // Reject solo / masturbation-only scenes (prefer boy-girl or girl-girl)
+  const tagText = item.tags.join(' ');
+  if (SOLO_ONLY_REGEX.test(tagText) || SOLO_ONLY_REGEX.test(item.title)) {
+    return false;
+  }
 
   if (item.performers.length > 0) {
     // Reject if any performer is trans / non-binary / intersex
@@ -85,4 +125,17 @@ export function isAllowedMediaItem(
   }
 
   return true;
+}
+
+/**
+ * Computes a preference boost score for Discovery & Recommendations
+ * favoring MILF/Mature/Cougar, Natural/Curvy/Busty, Blonde/Redhead, and Group/DP.
+ */
+export function tasteBoostScore(item: NormalizedMediaItem): number {
+  const haystack = [item.title, item.site?.name, ...item.tags].filter(Boolean).join(' ');
+  let boost = 0;
+  for (const { regex, weight } of BOOSTED_TASTE_PATTERNS) {
+    if (regex.test(haystack)) boost += weight;
+  }
+  return boost;
 }

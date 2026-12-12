@@ -57,6 +57,8 @@ export interface IndexerResult {
   // Computed fields
   resolution: '2160p' | '1080p' | '720p' | 'SD';
   codec?: string;
+  container?: 'mp4' | 'mkv' | 'other';
+  isCompilation?: boolean;
   matchScore: number;
   cached?: boolean;
   cacheHash?: string;

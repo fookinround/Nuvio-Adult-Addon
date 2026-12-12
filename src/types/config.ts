@@ -22,6 +22,9 @@ export interface Env {
   PROWLARR_API_KEY?: string;
   EASYNEWS_USERNAME?: string;
   EASYNEWS_PASSWORD?: string;
+
+  // Cloudflare KV namespace for private Watch History, Taste Profile & Backup Queue
+  ADDON_PREFS?: KVNamespace;
 }
 
 export type CatalogKey = 'favorites' | 'scenes' | 'studios' | 'performers' | 'movies' | 'jav';

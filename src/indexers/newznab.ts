@@ -83,6 +83,8 @@ export function parseNewznabXml(
       pubDate: item.pubDate,
       resolution: info.resolution,
       codec: info.codec,
+      container: info.container,
+      isCompilation: info.isCompilation,
       matchScore,
       cacheHash: md5Hex(downloadUrl),
     });
@@ -109,7 +111,7 @@ export async function searchNewznab(
   url.searchParams.set('limit', String(indexer.limit ?? 35));
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  const timer = setTimeout(() => controller.abort(), 5500);
 
   try {
     const res = await fetch(url.toString(), {

@@ -1,6 +1,7 @@
 import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
+import { loadTasteProfile } from '../utils/profile';
 
 export interface ParsedExtra {
   search?: string;
@@ -24,7 +25,8 @@ export async function handleCatalog(
   config: ResolvedConfig,
   type: string,
   catalogId: string,
-  extraRaw?: string
+  extraRaw?: string,
+  kv?: KVNamespace
 ): Promise<{ metas: MetaPreview[] }> {
   const metadata = new MetadataService(config);
   const extra = parseExtraSegment(extraRaw);
@@ -35,6 +37,19 @@ export async function handleCatalog(
     return { metas };
   }
 
+  if (type === 'movie' && catalogId === 'stash-recommended') {
+    const profile = await loadTasteProfile(kv);
+    const metas = await metadata.listRecommendedScenes({ profile, page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-recent-watched') {
+    const profile = await loadTasteProfile(kv);
+    const start = extra.skip;
+    const metas = profile.recentWatched.slice(start, start + 25);
+    return { metas };
+  }
+
   if (type === 'series' && catalogId === 'stash-fav-performers') {
     const metas = await metadata.listFavoritePerformers({ page });
     return { metas };
@@ -42,6 +57,36 @@ export async function handleCatalog(
 
   if (type === 'series' && catalogId === 'stash-fav-studios') {
     const metas = await metadata.listFavoriteStudios({ page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-latest-scenes') {
+    const metas = await metadata.listScenes({ page, genre: 'Latest' });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-popular-scenes') {
+    const metas = await metadata.listScenes({ page, genre: 'Popular' });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-row-milf') {
+    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'MILF', page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-row-busty') {
+    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Big Tits', page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-row-anal') {
+    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Anal', page });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'stash-row-lesbian') {
+    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Lesbian', page });
     return { metas };
   }
 

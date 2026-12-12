@@ -225,7 +225,9 @@ export function buildSearchQueries(item: NormalizedMediaItem): string[] {
 export function parseReleaseInfo(title: string): {
   resolution: IndexerResult['resolution'];
   codec?: string;
+  container: 'mp4' | 'mkv' | 'other';
   isJunk: boolean;
+  isCompilation: boolean;
 } {
   const lower = title.toLowerCase();
 
@@ -243,12 +245,28 @@ export function parseReleaseInfo(title: string): {
   else if (/\b(x264|h\.?264|avc)\b/.test(lower)) codec = 'H.264';
   else if (/\bav1\b/.test(lower)) codec = 'AV1';
 
+  let container: 'mp4' | 'mkv' | 'other' = 'other';
+  if (/(\.mp4|\.m4v|\.mov|\bmp4\b)/i.test(lower)) container = 'mp4';
+  else if (/(\.mkv|\bmkv\b)/i.test(lower)) container = 'mkv';
+
+  const isVr =
+    /\b(vr|180x180|360|oculus|quest|sbs|fisheye|3dh|mkv180|gearvr|cardboard|vr180|lr_180|tb_180)\b/.test(
+      lower
+    );
+
   const isJunk =
+    isVr ||
     /\b(imageset|pictureset|photoset|picpack|sample|trailer|teaser|passworded|passprotected)\b/.test(
       lower
-    ) || /\.(exe|scr|bat|msi|jpg|png|pdf|epub)\b/.test(lower);
+    ) ||
+    /\.(exe|scr|bat|msi|jpg|png|pdf|epub)\b/.test(lower);
 
-  return { resolution, codec, isJunk };
+  const isCompilation =
+    /\b(compilation|comp|best\s*of|megapack|site\s*rip|siterip|pack|collection|marathon|complete\s*collection)\b/.test(
+      lower
+    );
+
+  return { resolution, codec, container, isJunk, isCompilation };
 }
 
 function extractReleaseDateMs(releaseTitle: string): number | null {
@@ -385,6 +403,25 @@ export function formatBytes(bytes: number): string {
   return `${Math.round(mb)} MB`;
 }
 
+// 1080p ranked #1 for fastest instant iPad scrubbing, then 4K, 720p, SD
+const IPAD_RES_PREFERENCE: Record<IndexerResult['resolution'], number> = {
+  '1080p': 4,
+  '2160p': 3,
+  '720p': 2,
+  SD: 1,
+};
+
+function providerRank(item: IndexerResult): number {
+  if (item.protocol === 'easynews') return 3;
+  if (item.cached) return 2; // TorBox cached Usenet or Torrent
+  return 1; // Real-Debrid backup torrent
+}
+
+function is1080pSweetSpot(item: IndexerResult): boolean {
+  if (item.resolution !== '1080p' || !item.sizeBytes) return false;
+  return item.sizeBytes >= 1 * 1024 ** 3 && item.sizeBytes <= 3.5 * 1024 ** 3;
+}
+
 export function rankAndFilterResults(
   results: IndexerResult[],
   config: ResolvedConfig
@@ -392,54 +429,61 @@ export function rankAndFilterResults(
   const minRank = MIN_RES_RANK[config.minResolution] ?? 0;
   const maxBytes = config.maxSizeGb ? config.maxSizeGb * 1024 ** 3 : undefined;
 
-  // Deduplicate by cacheHash / infoHash / normalized title
+  // Deduplicate per provider/protocol so we keep one best copy per provider as instant backups
   const seen = new Set<string>();
   const filtered: IndexerResult[] = [];
 
   for (const item of results) {
+    // Strictly hide uncached Usenet NZBs (instant streams only)
+    if (item.protocol === 'usenet' && !item.cached) continue;
     if (config.cachedOnly && !item.cached) continue;
     if (RESOLUTION_RANK[item.resolution] < minRank) continue;
     if (maxBytes && item.sizeBytes > maxBytes) continue;
     if (item.sizeBytes > 0 && item.sizeBytes < 15 * 1024 * 1024) continue; // ignore < 15MB samples
 
-    const dedupeKey =
-      item.infoHash?.toLowerCase() ||
-      item.cacheHash?.toLowerCase() ||
-      `${item.protocol}:${cleanToken(item.title)}`;
+    const dedupeKey = `${item.protocol}:${
+      item.infoHash?.toLowerCase() || item.cacheHash?.toLowerCase() || cleanToken(item.title)
+    }`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    filtered.push(item);
+    filtered.push({
+      ...item,
+      isCompilation: Boolean(item.isCompilation || item.sizeBytes > 12 * 1024 ** 3),
+    });
   }
 
   return filtered.sort((a, b) => {
-    // 1. Cached first
-    const cacheDiff = Number(Boolean(b.cached)) - Number(Boolean(a.cached));
-    if (cacheDiff !== 0) return cacheDiff;
+    // 1. Keep compilations at the very bottom as a last-resort fallback
+    const compDiff = Number(Boolean(a.isCompilation)) - Number(Boolean(b.isCompilation));
+    if (compDiff !== 0) return compDiff;
 
-    // 2. Match score tier (buckets of 15 points so high-res wins within similar match quality)
+    // 2. Provider tier: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3
+    const provDiff = providerRank(b) - providerRank(a);
+    if (provDiff !== 0) return provDiff;
+
+    // 3. Match score tier (buckets of 15 points)
     const scoreTierDiff = Math.floor(b.matchScore / 15) - Math.floor(a.matchScore / 15);
     if (scoreTierDiff !== 0) return scoreTierDiff;
 
-    // 3. For uncached Usenet, prefer fast-loading 1080p (<= 3GB) over huge multi-GB 4K archives
-    if (!a.cached && !b.cached && a.protocol === 'usenet' && b.protocol === 'usenet') {
-      const aFast = a.resolution === '1080p' && a.sizeBytes > 0 && a.sizeBytes <= 3 * 1024 ** 3;
-      const bFast = b.resolution === '1080p' && b.sizeBytes > 0 && b.sizeBytes <= 3 * 1024 ** 3;
-      if (aFast !== bFast) return aFast ? -1 : 1;
-    }
-
-    // 4. Resolution (4K > 1080p > 720p > SD)
-    const resDiff = RESOLUTION_RANK[b.resolution] - RESOLUTION_RANK[a.resolution];
+    // 4. Resolution: 1080p first for fast iPad scrubbing, then 4K, 720p, SD
+    const resDiff = IPAD_RES_PREFERENCE[b.resolution] - IPAD_RES_PREFERENCE[a.resolution];
     if (resDiff !== 0) return resDiff;
 
-    // 5. Usenet slightly preferred over torrent when tied
-    if (a.protocol !== b.protocol) {
-      return a.protocol === 'usenet' ? -1 : 1;
-    }
+    // 5. Strongly prefer .mp4 over .mkv (especially on Easynews)
+    const aMp4 = a.container === 'mp4' ? 2 : a.container === 'mkv' ? 0 : 1;
+    const bMp4 = b.container === 'mp4' ? 2 : b.container === 'mkv' ? 0 : 1;
+    if (aMp4 !== bMp4) return bMp4 - aMp4;
 
-    // 6. For uncached Usenet, smaller file downloads & extracts faster; for cached, higher bitrate wins
-    if (!a.cached && !b.cached && a.protocol === 'usenet' && a.sizeBytes > 0 && b.sizeBytes > 0) {
-      return a.sizeBytes - b.sizeBytes;
-    }
+    // 6. Prefer H.264 for widest iPad compatibility & fastest scrubbing
+    const aH264 = a.codec === 'H.264' ? 1 : 0;
+    const bH264 = b.codec === 'H.264' ? 1 : 0;
+    if (aH264 !== bH264) return bH264 - aH264;
+
+    // 7. Prefer balanced 1.0-3.5 GB sweet spot for 1080p
+    const aSweet = is1080pSweetSpot(a) ? 1 : 0;
+    const bSweet = is1080pSweetSpot(b) ? 1 : 0;
+    if (aSweet !== bSweet) return bSweet - aSweet;
+
     return b.sizeBytes - a.sizeBytes;
   });
 }

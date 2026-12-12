@@ -11,4 +11,8 @@ TREASUREMAPS_URL = "https://treasure-maps.com/api"
 PROWLARR_URL = ""
 TORBOX_BASE_URL = "https://api.torbox.app/v1/api"
 REALDEBRID_BASE_URL = "https://api.real-debrid.com/rest/1.0"
-ADDON_NAME = "Nuvio Adult"
+ADDON_NAME = "Personal Library"
+
+[[kv_namespaces]]
+binding = "ADDON_PREFS"
+id = "7acaf1b406f14f239af14909c46ef245"

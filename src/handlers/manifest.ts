@@ -91,15 +91,27 @@ export function buildManifest(config: ResolvedConfig): Manifest {
         ],
       },
       {
-        type: 'series',
-        id: 'stash-fav-performers',
-        name: 'My Favorite Performers',
+        type: 'movie',
+        id: 'stash-recommended',
+        name: 'Recommended For You',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-recent-watched',
+        name: 'Recently Watched',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
         type: 'series',
         id: 'stash-fav-studios',
         name: 'My Favorite Studios',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-fav-performers',
+        name: 'My Favorite Performers',
         extra: [{ name: 'skip', isRequired: false }],
       }
     );
@@ -109,11 +121,59 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     catalogs.push(
       {
         type: 'movie',
+        id: 'stash-latest-scenes',
+        name: 'Fresh Releases',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-row-milf',
+        name: 'MILF & Mature',
+        extra: [
+          { name: 'genre', isRequired: false, options: ['MILF', 'Mature', 'Cougar', 'Stepmom', 'GILF'] },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-popular-scenes',
+        name: 'Most Popular All-Time',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'stash-row-busty',
+        name: 'Busty & Curvy',
+        extra: [
+          { name: 'genre', isRequired: false, options: ['Big Tits', 'Natural Tits', 'Busty', 'Curvy'] },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-row-anal',
+        name: 'Anal & Creampie',
+        extra: [
+          { name: 'genre', isRequired: false, options: ['Anal', 'Creampie', 'Double Penetration', 'Group Sex'] },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'stash-row-lesbian',
+        name: 'Lesbian & Threesomes',
+        extra: [
+          { name: 'genre', isRequired: false, options: ['Lesbian', 'Threesome', 'Group Sex', 'Massage'] },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
         id: 'tpdb-scenes',
         name: 'Adult Scenes',
         extra: [
           { name: 'search', isRequired: false },
-          { name: 'genre', isRequired: false, options: SCENE_FILTERS },
+          { name: 'genre', isRequired: true, options: SCENE_FILTERS },
           { name: 'skip', isRequired: false },
         ],
       },
@@ -179,10 +239,10 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.2.3',
+    version: '1.3.0',
     name: config.addonName,
     description:
-      'Adults-only Nuvio & Stremio addon with StashDB Favorites sync, TMDB/NZBFinder Adult Movies, Studio/Performer catalogs, and TorBox/Real-Debrid streaming.',
+      'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',
     types: ['movie', 'series'],
     idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:'],
     resources: [

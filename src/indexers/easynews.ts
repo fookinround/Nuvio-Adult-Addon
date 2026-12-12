@@ -79,7 +79,7 @@ export async function searchEasynews(opts: {
   url.searchParams.set('vv', '1');
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), 5500);
 
   try {
     const res = await fetch(url.toString(), {
@@ -103,11 +103,11 @@ export async function searchEasynews(opts: {
       if (item.passwd || item.virus) continue;
       const hash = item['0'];
       const filename = item['10']?.trim();
-      const ext = item['11'] || '.mp4';
+      const ext = (item['11'] || '.mp4').toLowerCase();
       const sig = item.sig;
       if (!hash || !filename || !sig) continue;
 
-      const info = parseReleaseInfo(filename);
+      const info = parseReleaseInfo(`${filename}${ext}`);
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(filename, opts.mediaItem);
@@ -115,17 +115,25 @@ export async function searchEasynews(opts: {
 
       const sizeBytes = typeof item.rawSize === 'number' ? item.rawSize : 0;
       const resolution = resolutionFromEasynews(item.fullres, filename);
+      const container: IndexerResult['container'] =
+        ext === '.mp4' || ext === '.m4v' || ext === '.mov'
+          ? 'mp4'
+          : ext === '.mkv'
+            ? 'mkv'
+            : 'other';
       const encodedName = encodeURIComponent(`${filename}${ext}`);
       const downloadUrl = `${json.downURL}/${dlFarm}/${dlPort}/${hash}${ext}/${encodedName}?sig=${encodeURIComponent(sig)}`;
 
       results.push({
-        title: filename,
+        title: `${filename}${ext}`,
         protocol: 'easynews',
         indexer: 'Easynews',
         downloadUrl,
         sizeBytes,
         resolution,
         codec: info.codec,
+        container,
+        isCompilation: info.isCompilation,
         matchScore,
         cached: true, // Easynews streams directly over HTTPS without pre-downloading
         cacheHash: hash,

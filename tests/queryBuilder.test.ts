@@ -68,14 +68,18 @@ describe('queryBuilder', () => {
     expect(queries).toContain('SSIS123');
   });
 
-  it('parses resolution, codec, and filters junk releases', () => {
+  it('parses resolution, codec, container, VR junk, and compilations', () => {
     expect(parseReleaseInfo('Vixen.25.04.18.Jane.Doe.2160p.HEVC.MP4')).toEqual({
       resolution: '2160p',
       codec: 'HEVC',
+      container: 'mp4',
       isJunk: false,
+      isCompilation: false,
     });
     expect(parseReleaseInfo('Vixen.25.04.18.Jane.Doe.IMAGESET.zip').isJunk).toBe(true);
     expect(parseReleaseInfo('Vixen.25.04.18.sample.1080p.mp4').isJunk).toBe(true);
+    expect(parseReleaseInfo('VRBangers.25.04.18.Jane.Doe.180x180.Oculus.4K.mp4').isJunk).toBe(true);
+    expect(parseReleaseInfo('Best.Of.MILF.Compilation.2025.1080p.mp4').isCompilation).toBe(true);
   });
 
   it('scores accurate scene matches higher than unrelated releases', () => {
@@ -113,10 +117,10 @@ describe('queryBuilder', () => {
     expect(results[0].cacheHash).toHaveLength(32);
   });
 
-  it('ranks cached results first, then resolution, and applies minResolution/cachedOnly', () => {
+  it('hides uncached NZBs, ranks Easynews 1080p MP4 first, and puts compilations last', () => {
     const base: IndexerResult[] = [
       {
-        title: 'Uncached 4K',
+        title: 'Uncached 4K NZB',
         protocol: 'usenet',
         indexer: 'NZBFinder',
         downloadUrl: 'https://example.com/1.nzb',
@@ -127,37 +131,65 @@ describe('queryBuilder', () => {
         cacheHash: 'hash1',
       },
       {
-        title: 'Cached 1080p',
+        title: 'Cached 1080p TorBox',
         protocol: 'usenet',
         indexer: 'Treasure Maps',
         downloadUrl: 'https://example.com/2.nzb',
         sizeBytes: 2 * 1024 ** 3,
         resolution: '1080p',
+        container: 'mp4',
         matchScore: 90,
         cached: true,
         cacheHash: 'hash2',
       },
       {
-        title: 'Cached 720p',
-        protocol: 'torrent',
-        indexer: 'Prowlarr',
-        magnetUrl: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        sizeBytes: 1 * 1024 ** 3,
-        resolution: '720p',
+        title: 'Easynews 4K MP4',
+        protocol: 'easynews',
+        indexer: 'Easynews',
+        downloadUrl: 'https://members.easynews.com/dl/4k.mp4',
+        sizeBytes: 4 * 1024 ** 3,
+        resolution: '2160p',
+        container: 'mp4',
         matchScore: 90,
         cached: true,
-        cacheHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        cacheHash: 'en-4k',
+      },
+      {
+        title: 'Easynews 1080p MP4',
+        protocol: 'easynews',
+        indexer: 'Easynews',
+        downloadUrl: 'https://members.easynews.com/dl/1080p.mp4',
+        sizeBytes: 2.1 * 1024 ** 3,
+        resolution: '1080p',
+        codec: 'H.264',
+        container: 'mp4',
+        matchScore: 90,
+        cached: true,
+        cacheHash: 'en-1080',
+      },
+      {
+        title: 'Easynews Best Of Compilation',
+        protocol: 'easynews',
+        indexer: 'Easynews',
+        downloadUrl: 'https://members.easynews.com/dl/comp.mp4',
+        sizeBytes: 3 * 1024 ** 3,
+        resolution: '1080p',
+        container: 'mp4',
+        isCompilation: true,
+        matchScore: 90,
+        cached: true,
+        cacheHash: 'en-comp',
       },
     ];
 
     const cfg = resolveConfig({}, { minResolution: '1080p', cachedOnly: false });
     const ranked = rankAndFilterResults(base, cfg);
-    expect(ranked.map((r) => r.title)).toEqual(['Cached 1080p', 'Uncached 4K']);
-
-    const cachedOnlyCfg = resolveConfig({}, { cachedOnly: true });
-    const cachedRanked = rankAndFilterResults(base, cachedOnlyCfg);
-    expect(cachedRanked.map((r) => r.title)).toEqual(['Cached 1080p', 'Cached 720p']);
+    expect(ranked.map((r) => r.title)).toEqual([
+      'Easynews 1080p MP4',
+      'Easynews 4K MP4',
+      'Cached 1080p TorBox',
+      'Easynews Best Of Compilation',
+    ]);
   });
 
   it('computes RFC 1321 compliant MD5 hex digests for TorBox Usenet cache checks', () => {
