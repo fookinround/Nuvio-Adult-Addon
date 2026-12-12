@@ -406,14 +406,14 @@ export class MetadataService {
     const watchedSet = new Set(opts.profile.watchedIds);
     const watchedStudioIds = getTopWatchedStudioIds(opts.profile, 2);
     const watchedPerformerIds = getTopWatchedPerformerIds(opts.profile, 2);
-    const topTags = getTopPreferenceTags(opts.profile, 6);
+    const topWatchedTags = getTopPreferenceTags(opts.profile, 6);
 
     const histSig = [
       watchedStudioIds.join(','),
       watchedPerformerIds.join(','),
-      topTags.slice(0, 4).join(',').toLowerCase(),
+      topWatchedTags.slice(0, 4).join(',').toLowerCase(),
     ].join('|');
-    const cacheKey = `v2:rec:scenes:${filter}:${histSig || 'favs'}:${page}`;
+    const cacheKey = `v3:rec:scenes:${filter}:${histSig || 'favs'}:${page}`;
 
     const pool = await withEdgeCache<{
       candidates: NormalizedMediaItem[];
@@ -425,10 +425,9 @@ export class MetadataService {
       }
 
       try {
-        // 1. Fetch personal sources in parallel (ZERO global trending charts!):
-        //    - Page 1 of Latest from Favorites (to exclude duplicates & extract co-stars/tags)
-        //    - Top-rated back-catalog from Favorite Performers
-        //    - Top-rated back-catalog from Favorite Studios
+        // 1. Fetch personal sources in parallel:
+        //    - Page 1 of Latest from Favorites (to exclude Row #1 duplicates & extract co-stars + personal tags)
+        //    - Top-rated back-catalog from Favorite Performers & Favorite Studios
         //    - Deeper chronological cuts from Favorites (page + 1)
         //    - Top watched Studios & Performers from KV play history
         const [
@@ -450,24 +449,45 @@ export class MetadataService {
           ),
         ]);
 
-        // 2. Discover frequent female co-stars from Favorite scenes who aren't already in watchedPerformerIds
+        // 2. Extract frequent female co-stars AND meaningful personal tags from Favorites + Watch History
         const coStarCounts = new Map<string, number>();
         const favTagWeights: Record<string, number> = {};
-        const genericTags = new Set([
-          'hardcore', 'vaginal', 'vaginal sex', 'caucasian', 'white', 'shaved',
-          'blowjob', 'oral', 'straight', 'heterosexual', 'bedroom', 'indoors',
+        const tagCanonicalName = new Map<string, string>();
+        const ignoredSeedTags = new Set([
+          ...FILLER_DISPLAY_TAGS,
+          'white woman',
+          'white man',
+          'hairless labia',
+          'shaved labia',
+          'trimmed labia',
+          'tattooed woman',
+          'tattooed man',
+          'blonde woman',
+          'brunette woman',
+          'blowjob',
+          'oral',
+          'handjob',
+          'missionary',
+          'doggy style',
+          'doggystyle',
+          'cowgirl',
+          'reverse cowgirl',
+          'cumshot',
+          'facial',
         ]);
+
         for (const s of [...latestFavs, ...favPerformerBest.slice(0, 15)]) {
           for (const p of femaleOnlyPerformers(s.performers)) {
             if (p.id && !watchedPerformerIds.includes(p.id)) {
               coStarCounts.set(p.id, (coStarCounts.get(p.id) ?? 0) + 1);
             }
           }
-          for (const t of s.tags) {
-            const lower = t.toLowerCase();
-            if (!genericTags.has(lower)) {
-              favTagWeights[lower] = (favTagWeights[lower] ?? 0) + 1;
-            }
+          for (const rawTag of s.tags) {
+            const clean = rawTag.trim();
+            const lower = clean.toLowerCase();
+            if (!clean || ignoredSeedTags.has(lower)) continue;
+            favTagWeights[lower] = (favTagWeights[lower] ?? 0) + 1;
+            if (!tagCanonicalName.has(lower)) tagCanonicalName.set(lower, clean);
           }
         }
 
@@ -476,21 +496,83 @@ export class MetadataService {
           .slice(0, 2)
           .map(([id]) => id);
 
-        const coStarLists = topCoStarIds.length
-          ? await Promise.all(
-              topCoStarIds.map((performerId) =>
-                this.stash.listScenes({ page, perPage: 20, performerId, sort: 'POPULARITY' }).catch(() => [])
-              )
-            )
-          : [];
+        // Combine watched tags (highest priority) + top tags from favorite scenes
+        const seedTagNames: string[] = [];
+        const seenSeedLower = new Set<string>();
+        for (const t of topWatchedTags) {
+          const lower = t.toLowerCase();
+          if (!ignoredSeedTags.has(lower) && !seenSeedLower.has(lower)) {
+            seenSeedLower.add(lower);
+            seedTagNames.push(t);
+          }
+        }
+        const sortedFavTags = Object.entries(favTagWeights)
+          .sort((a, b) => b[1] - a[1])
+          .map(([lower]) => tagCanonicalName.get(lower) || lower);
+        for (const t of sortedFavTags) {
+          const lower = t.toLowerCase();
+          if (!seenSeedLower.has(lower)) {
+            seenSeedLower.add(lower);
+            seedTagNames.push(t);
+          }
+          if (seedTagNames.length >= 3) break;
+        }
 
-        // Merge & deduplicate candidates (history first, then favorite performers/studios, then co-stars)
+        // Resolve top personal tags to StashDB tag IDs in parallel with co-star queries
+        const [coStarLists, resolvedTagIds] = await Promise.all([
+          topCoStarIds.length
+            ? Promise.all(
+                topCoStarIds.map((performerId) =>
+                  this.stash.listScenes({ page, perPage: 20, performerId, sort: 'POPULARITY' }).catch(() => [])
+                )
+              )
+            : Promise.resolve([] as NormalizedMediaItem[][]),
+          Promise.all(seedTagNames.slice(0, 3).map((t) => this.resolveStashTagId(t))),
+        ]);
+
+        const validTagIds = resolvedTagIds.filter((id): id is string => Boolean(id));
+
+        // 3. Query StashDB using the user's personal tag combinations (INCLUDES_ALL for laser-accurate matches!)
+        const tagLists: NormalizedMediaItem[][] = [];
+        if (validTagIds.length >= 2) {
+          const [combo12, combo13] = await Promise.all([
+            this.stash
+              .listScenes({
+                page,
+                perPage: 30,
+                tagIds: [validTagIds[0], validTagIds[1]],
+                tagModifier: 'INCLUDES_ALL',
+                sort: 'POPULARITY',
+              })
+              .catch(() => []),
+            validTagIds[2]
+              ? this.stash
+                  .listScenes({
+                    page,
+                    perPage: 25,
+                    tagIds: [validTagIds[0], validTagIds[2]],
+                    tagModifier: 'INCLUDES_ALL',
+                    sort: 'POPULARITY',
+                  })
+                  .catch(() => [])
+              : Promise.resolve([]),
+          ]);
+          tagLists.push(combo12, combo13);
+        } else if (validTagIds.length === 1) {
+          const single = await this.stash
+            .listScenes({ page, perPage: 25, tagId: validTagIds[0], sort: 'POPULARITY' })
+            .catch(() => []);
+          tagLists.push(single);
+        }
+
+        // Merge & deduplicate candidates (history → favorites → personal tag combos → co-stars → deeper cuts)
         const merged: NormalizedMediaItem[] = [];
         const seen = new Set<string>();
         const allLists = [
           ...historyLists,
           favPerformerBest,
           favStudioBest,
+          ...tagLists,
           ...coStarLists,
           deeperFavs,
         ];
@@ -520,8 +602,7 @@ export class MetadataService {
       return isAllowedMediaItem(item, filter, HOME_FILTER_OPTS);
     });
 
-    // Score each candidate purely by personal affinity: watched performers, watched studios,
-    // watched tags, favorite-scene tag profile, and taste preferences
+    // Score each candidate by personal tag overlap + watched studios/performers + taste preferences
     const watchedTagsLower = new Map<string, number>(
       Object.entries(opts.profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
     );
@@ -542,14 +623,22 @@ export class MetadataService {
           }
         }
 
-        // Tag overlap with watch history & favorite scenes
+        // Personal tag overlap (watch history tags + favorite scene tags)
+        let matchedPersonalTags = 0;
         for (const tag of item.tags) {
           const lower = tag.toLowerCase();
           const histW = watchedTagsLower.get(lower);
-          if (histW) score += Math.min(6, histW * 2);
           const favW = pool.favTagWeights[lower];
-          if (favW) score += Math.min(4, favW);
+          if (histW) {
+            score += Math.min(8, histW * 3);
+            matchedPersonalTags++;
+          } else if (favW) {
+            score += Math.min(5, favW * 2);
+            matchedPersonalTags++;
+          }
         }
+        // Bonus when a scene hits 3+ of your personal tags together
+        if (matchedPersonalTags >= 3) score += 8;
 
         return { item, idx, score };
       })

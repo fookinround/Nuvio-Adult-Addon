@@ -179,6 +179,7 @@ export class StashDbClient {
     performerId?: string;
     tagId?: string;
     tagIds?: string[];
+    tagModifier?: 'INCLUDES' | 'INCLUDES_ALL';
     sort?: 'TRENDING' | 'POPULARITY' | 'DATE';
     favorites?: 'ALL' | 'PERFORMER' | 'STUDIO';
   } = {}): Promise<NormalizedMediaItem[]> {
@@ -192,7 +193,7 @@ export class StashDbClient {
     if (opts.studioId) input.studios = { value: [opts.studioId], modifier: 'INCLUDES' };
     if (opts.performerId) input.performers = { value: [opts.performerId], modifier: 'INCLUDES' };
     if (opts.tagIds && opts.tagIds.length > 0) {
-      input.tags = { value: opts.tagIds, modifier: 'INCLUDES' };
+      input.tags = { value: opts.tagIds, modifier: opts.tagModifier ?? 'INCLUDES' };
     } else if (opts.tagId) {
       input.tags = { value: [opts.tagId], modifier: 'INCLUDES' };
     }
