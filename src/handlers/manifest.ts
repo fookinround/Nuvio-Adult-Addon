@@ -140,8 +140,8 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     catalogs.push(
       {
         type: 'movie',
-        id: 'stash-latest-scenes',
-        name: 'Fresh Releases',
+        id: 'stash-popular-scenes',
+        name: 'Most Popular Favorites',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -152,12 +152,6 @@ export function buildManifest(config: ResolvedConfig): Manifest {
           { name: 'genre', isRequired: false, options: ['MILF', 'Mature', 'Cougar', 'Stepmom', 'GILF'] },
           { name: 'skip', isRequired: false },
         ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-popular-scenes',
-        name: 'Most Popular All-Time',
-        extra: [{ name: 'skip', isRequired: false }],
       },
       {
         type: 'movie',
@@ -227,7 +221,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       id: 'tpdb-performers',
       name: 'Adult Performers',
       extra: [
-        { name: 'search', isRequired: false },
+        { name: 'search', isRequired: true },
         { name: 'skip', isRequired: false },
       ],
     });
@@ -259,7 +253,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '1.3.0',
+    version: '1.4.0',
     name: config.addonName,
     description:
       'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',

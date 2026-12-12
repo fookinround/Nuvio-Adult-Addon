@@ -60,33 +60,44 @@ export async function handleCatalog(
     return { metas };
   }
 
-  if (type === 'movie' && catalogId === 'stash-latest-scenes') {
-    const metas = await metadata.listScenes({ page, genre: 'Latest' });
-    return { metas };
-  }
-
   if (type === 'movie' && catalogId === 'stash-popular-scenes') {
-    const metas = await metadata.listScenes({ page, genre: 'Popular' });
+    const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas };
   }
 
   if (type === 'movie' && catalogId === 'stash-row-milf') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Mature', page });
+    const metas = await metadata.listScenesByTag({
+      tag: extra.genre || 'Mature',
+      page,
+      favoritesOnly: true,
+    });
     return { metas };
   }
 
   if (type === 'movie' && catalogId === 'stash-row-busty') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Big Tits', page });
+    const metas = await metadata.listScenesByTag({
+      tag: extra.genre || 'Big Tits',
+      page,
+      favoritesOnly: true,
+    });
     return { metas };
   }
 
   if (type === 'movie' && catalogId === 'stash-row-anal') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Anal', page });
+    const metas = await metadata.listScenesByTag({
+      tag: extra.genre || 'Anal',
+      page,
+      favoritesOnly: true,
+    });
     return { metas };
   }
 
   if (type === 'movie' && catalogId === 'stash-row-lesbian') {
-    const metas = await metadata.listScenesByTag({ tag: extra.genre || 'Lesbian', page });
+    const metas = await metadata.listScenesByTag({
+      tag: extra.genre || 'Lesbian',
+      page,
+      favoritesOnly: true,
+    });
     return { metas };
   }
 

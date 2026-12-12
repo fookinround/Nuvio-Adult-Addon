@@ -532,7 +532,7 @@ export class MetadataService {
 
         const validTagIds = resolvedTagIds.filter((id): id is string => Boolean(id));
 
-        // 3. Query StashDB using the user's personal tag combinations (INCLUDES_ALL for laser-accurate matches!)
+        // 3. Query StashDB using the user's personal tag combinations STRICTLY within Favorites
         const tagLists: NormalizedMediaItem[][] = [];
         if (validTagIds.length >= 2) {
           const [combo12, combo13] = await Promise.all([
@@ -540,6 +540,7 @@ export class MetadataService {
               .listScenes({
                 page,
                 perPage: 30,
+                favorites: 'ALL',
                 tagIds: [validTagIds[0], validTagIds[1]],
                 tagModifier: 'INCLUDES_ALL',
                 sort: 'POPULARITY',
@@ -550,6 +551,7 @@ export class MetadataService {
                   .listScenes({
                     page,
                     perPage: 25,
+                    favorites: 'ALL',
                     tagIds: [validTagIds[0], validTagIds[2]],
                     tagModifier: 'INCLUDES_ALL',
                     sort: 'POPULARITY',
@@ -560,7 +562,13 @@ export class MetadataService {
           tagLists.push(combo12, combo13);
         } else if (validTagIds.length === 1) {
           const single = await this.stash
-            .listScenes({ page, perPage: 25, tagId: validTagIds[0], sort: 'POPULARITY' })
+            .listScenes({
+              page,
+              perPage: 25,
+              favorites: 'ALL',
+              tagId: validTagIds[0],
+              sort: 'POPULARITY',
+            })
             .catch(() => []);
           tagLists.push(single);
         }
@@ -645,23 +653,85 @@ export class MetadataService {
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
       .map((x) => x.item);
 
-    const finalItems = capPerformerRepetition(scored, 2).slice(0, 25);
-    return finalItems.map(mediaItemToMetaPreview);
+    // Rotate the top 40 personalized picks on a 30s seed so Recommended & Hero stay fresh every open
+    const topPool = capPerformerRepetition(scored, 2).slice(0, 40);
+    const rotated = this.rotateShuffle(topPool, 30_000, 17).slice(0, 25);
+    return rotated.map(mediaItemToMetaPreview);
   }
 
-  async listScenesByTag(opts: { tag?: string; page?: number }): Promise<MetaPreview[]> {
+  private rotateShuffle<T>(items: T[], windowMs = 30_000, salt = 1): T[] {
+    if (items.length <= 1) return items;
+    const arr = [...items];
+    let seed = ((Math.floor(Date.now() / windowMs) + salt) >>> 0) || 1;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(nextRand() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  async listFavoritePopularScenes(opts: { page?: number }): Promise<MetaPreview[]> {
+    const filter = this.config.contentFilter;
+    const page = opts.page ?? 1;
+    const cacheKey = `v1:fav:popular:pool:${filter}`;
+
+    const pool = await withEdgeCache<NormalizedMediaItem[]>(cacheKey, 600, async () => {
+      if (!this.stash.isConfigured) return [];
+      try {
+        const [p1, p2] = await Promise.all([
+          this.stash.listScenes({ page: 1, perPage: 60, favorites: 'ALL', sort: 'POPULARITY' }).catch(() => []),
+          this.stash.listScenes({ page: 2, perPage: 60, favorites: 'ALL', sort: 'POPULARITY' }).catch(() => []),
+        ]);
+        const merged: NormalizedMediaItem[] = [];
+        const seen = new Set<string>();
+        for (const s of [...p1, ...p2]) {
+          if (!seen.has(s.id)) {
+            seen.add(s.id);
+            merged.push(s);
+          }
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        return capPerformerRepetition(
+          merged.filter(
+            (item) =>
+              (!item.date || item.date <= today) &&
+              isAllowedMediaItem(item, filter, HOME_FILTER_OPTS)
+          ),
+          2
+        );
+      } catch {
+        return [];
+      }
+    });
+
+    if (pool.length === 0) return [];
+    const rotated = this.rotateShuffle(pool, 30_000, 31);
+    const start = (page - 1) * 25;
+    return rotated.slice(start, start + 25).map(mediaItemToMetaPreview);
+  }
+
+  async listScenesByTag(opts: {
+    tag?: string;
+    page?: number;
+    favoritesOnly?: boolean;
+  }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const tag = opts.tag?.trim() || 'MILF';
     const page = opts.page ?? 1;
-    const cacheKey = `v6:tag:scenes:favfirst:${filter}:${tag.toLowerCase()}:${page}`;
+    const favOnly = Boolean(opts.favoritesOnly);
+    const cacheKey = `v7:tag:scenes:${favOnly ? 'favonly' : 'favfirst'}:${filter}:${tag.toLowerCase()}:${page}`;
 
-    return withEdgeCache(cacheKey, 900, async () => {
+    const items = await withEdgeCache<NormalizedMediaItem[]>(cacheKey, 900, async () => {
       if (this.stash.isConfigured) {
         try {
           const tagId = await this.resolveStashTagId(tag);
           const tagQuery = tagId ? { tagId } : { q: tag };
 
-          // 1. Pull matching scenes from Favorite Performers & Favorite Studios FIRST (not global trending!)
+          // 1. Pull matching scenes from Favorite Performers & Favorite Studios FIRST
           const [favPopular, favRecent] = await Promise.all([
             this.stash
               .listScenes({ page, perPage: 45, favorites: 'ALL', sort: 'POPULARITY', ...tagQuery })
@@ -685,24 +755,35 @@ export class MetadataService {
 
           const favAllowed = this.filterAndBoostHomeScenes(mergedFavs, filter);
 
-          // 2. Only if favorites have fewer than 25 scenes for this tag, backfill remaining slots by POPULARITY
+          // On Home tag rows (favoritesOnly: true), NEVER mix in non-favorite scenes
+          if (favOnly) {
+            return favAllowed;
+          }
+
+          // On Discover/Search by Tag, backfill remaining slots by POPULARITY if fewer than 25 match
           if (favAllowed.length < 25) {
             const extra = await this.stash
               .listScenes({ page, perPage: 45, sort: 'POPULARITY', ...tagQuery })
               .catch(() => []);
             const favAddonIds = new Set(favAllowed.map((s) => buildAddonId(s.source, s.kind, s.id)));
             const backfill = this.filterAndBoostHomeScenes(extra, filter, favAddonIds);
-            const combined = capPerformerRepetition([...favAllowed, ...backfill], 2).slice(0, 25);
-            if (combined.length > 0) return combined.map(mediaItemToMetaPreview);
+            return capPerformerRepetition([...favAllowed, ...backfill], 2).slice(0, 25);
           }
 
-          if (favAllowed.length > 0) return favAllowed.map(mediaItemToMetaPreview);
+          return favAllowed;
         } catch {
-          // Fall through to TPDB text search
+          if (favOnly) return [];
         }
       }
-      return this.listScenes({ page, q: tag });
+      return [];
     });
+
+    if (items.length > 0) {
+      const ordered = favOnly && page === 1 ? this.rotateShuffle(items, 30_000, tag.length + 7) : items;
+      return ordered.map(mediaItemToMetaPreview);
+    }
+    if (favOnly) return [];
+    return this.listScenes({ page, q: tag });
   }
 
   async listFavoriteScenes(opts: { page?: number; genre?: string }): Promise<MetaPreview[]> {
