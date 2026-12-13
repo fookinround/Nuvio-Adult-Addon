@@ -9,7 +9,8 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify:lax": "node scripts/verify-lax.mjs"
   },
   "dependencies": {
     "fast-xml-parser": "^4.5.0",

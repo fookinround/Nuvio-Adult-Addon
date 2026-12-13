@@ -7,6 +7,7 @@ import { buildManifest } from './handlers/manifest';
 import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
 import { handleStream, prefetchStreamsForScene } from './handlers/stream';
+import { EASYNEWS_PINNED_FARM } from './indexers/easynews';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
 import { loadVerifiedLibrary, runBackgroundHarvest } from './utils/library';
@@ -43,6 +44,7 @@ app.get('/health', (c) => {
   return c.json({
     ok: true,
     name: cfg.addonName,
+    easynewsFarm: EASYNEWS_PINNED_FARM,
     providers: {
       tpdb: Boolean(cfg.tpdbApiKey),
       stashdb: Boolean(cfg.stashdbApiKey),

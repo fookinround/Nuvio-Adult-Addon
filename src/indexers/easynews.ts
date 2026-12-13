@@ -50,6 +50,40 @@ function normalizeEasynewsQuery(query: string): string {
     .trim();
 }
 
+export const EASYNEWS_PINNED_FARM = 'lax' as const;
+
+export function buildEasynewsDownloadUrl(
+  downURL: string,
+  dlPort: number | string,
+  hash: string,
+  ext: string,
+  filename: string,
+  sig: string
+): string {
+  const encodedName = encodeURIComponent(`${filename}${ext}`);
+  return `${downURL}/${EASYNEWS_PINNED_FARM}/${dlPort}/${hash}${ext}/${encodedName}?sig=${encodeURIComponent(sig)}`;
+}
+
+/**
+ * Strictly enforces LA / US West Coast (lax) on any Easynews redirect URL.
+ * If Easynews ever redirects to US East (iad) or Europe (ams/fra), rewrites the farm prefix to lax-dl-.
+ */
+export function enforceLaxHost(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (/^[a-z0-9]+-dl-(\d+)\.easynews\.com$/i.test(parsed.hostname)) {
+      parsed.hostname = parsed.hostname.replace(
+        /^[a-z0-9]+-dl-(\d+)\.easynews\.com$/i,
+        `${EASYNEWS_PINNED_FARM}-dl-$1.easynews.com`
+      );
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export async function searchEasynews(opts: {
   username: string;
   password: string;
@@ -97,7 +131,6 @@ export async function searchEasynews(opts: {
     if (!json.downURL || !Array.isArray(json.data)) return [];
 
     // Strictly pin Easynews to LA / US West Coast (lax) for direct Pacific route to Australia
-    const dlFarm = 'lax';
     const dlPort = json.dlPort || 443;
     const results: IndexerResult[] = [];
 
@@ -123,8 +156,7 @@ export async function searchEasynews(opts: {
           : ext === '.mkv'
             ? 'mkv'
             : 'other';
-      const encodedName = encodeURIComponent(`${filename}${ext}`);
-      const downloadUrl = `${json.downURL}/${dlFarm}/${dlPort}/${hash}${ext}/${encodedName}?sig=${encodeURIComponent(sig)}`;
+      const downloadUrl = buildEasynewsDownloadUrl(json.downURL, dlPort, hash, ext, filename, sig);
 
       results.push({
         title: `${filename}${ext}`,
@@ -153,6 +185,7 @@ export async function searchEasynews(opts: {
 /**
  * Resolves an Easynews download URL into a pre-authenticated direct CDN URL (via Easynews's 302 redirect)
  * so Nuvio/Stremio players can stream immediately without needing Basic Auth headers.
+ * Strictly enforces LA / US West (lax) host on the resulting redirect.
  */
 export async function resolveEasynewsDirectUrl(
   downloadUrl: string,
@@ -170,7 +203,7 @@ export async function resolveEasynewsDirectUrl(
     });
     const loc = res.headers.get('location');
     if (loc && (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307)) {
-      return loc;
+      return enforceLaxHost(loc);
     }
   } catch {
     // Fall back to authenticated URL below
@@ -180,5 +213,5 @@ export async function resolveEasynewsDirectUrl(
   const parsed = new URL(downloadUrl);
   parsed.username = username.trim();
   parsed.password = password.trim();
-  return parsed.toString();
+  return enforceLaxHost(parsed.toString());
 }
