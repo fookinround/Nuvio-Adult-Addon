@@ -6,7 +6,7 @@ import { renderConfigurePage } from './handlers/configure';
 import { buildManifest } from './handlers/manifest';
 import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
-import { handleStream } from './handlers/stream';
+import { handleStream, prefetchStreamsForScene } from './handlers/stream';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
 import { loadVerifiedLibrary, runBackgroundHarvest } from './utils/library';
@@ -139,18 +139,47 @@ app.get('/:config/catalog/:type/:id', async (c) => {
   return c.json(res);
 });
 
-// Meta routes
+// Meta routes (with zero-latency speculative stream prefetch on movie/scene detail open!)
+function triggerMetaPrefetch(
+  c: Context<{ Bindings: Env }>,
+  config: ResolvedConfig,
+  type: string,
+  rawId: string
+) {
+  if (type !== 'movie') return;
+  try {
+    c.executionCtx.waitUntil(prefetchStreamsForScene(config, rawId, c.env.ADDON_PREFS));
+  } catch {
+    // In unit tests without Cloudflare ExecutionContext, ignore
+  }
+}
+
+function getSafeWaitUntil(c: Context<{ Bindings: Env }>): ((p: Promise<unknown>) => void) | undefined {
+  try {
+    const ctx = c.executionCtx;
+    return ctx ? (p: Promise<unknown>) => ctx.waitUntil(p) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 app.get('/meta/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const res = await handleMeta(auth.config, c.req.param('id'));
+  const type = c.req.param('type');
+  const rawId = c.req.param('id');
+  const res = await handleMeta(auth.config, rawId);
+  triggerMetaPrefetch(c, auth.config, type, rawId);
   return c.json(res);
 });
 
 app.get('/:config/meta/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const res = await handleMeta(auth.config, c.req.param('id'));
+  const type = c.req.param('type');
+  const rawId = c.req.param('id');
+  const res = await handleMeta(auth.config, rawId);
+  triggerMetaPrefetch(c, auth.config, type, rawId);
   return c.json(res);
 });
 
@@ -159,7 +188,10 @@ app.get('/stream/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const origin = new URL(c.req.url).origin;
-  const res = await handleStream(auth.config, c.req.param('id'), origin, '');
+  const res = await handleStream(auth.config, c.req.param('id'), origin, '', {
+    kv: c.env.ADDON_PREFS,
+    waitUntil: getSafeWaitUntil(c),
+  });
   return c.json(res);
 });
 
@@ -167,7 +199,10 @@ app.get('/:config/stream/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const origin = new URL(c.req.url).origin;
-  const res = await handleStream(auth.config, c.req.param('id'), origin, auth.prefix);
+  const res = await handleStream(auth.config, c.req.param('id'), origin, auth.prefix, {
+    kv: c.env.ADDON_PREFS,
+    waitUntil: getSafeWaitUntil(c),
+  });
   return c.json(res);
 });
 

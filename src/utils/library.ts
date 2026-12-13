@@ -13,7 +13,9 @@ import type { MetaPreview } from '../types/stremio';
 import type { TasteProfile } from './profile';
 
 const LIBRARY_KEY = 'verified_library_v1';
+const STREAMS_CACHE_KEY = 'verified_streams_v1';
 const MAX_LIBRARY_SCENES = 1500;
+const MAX_STREAM_CACHE_SCENES = 600;
 const REJECT_TTL_MS = 4 * 24 * 60 * 60 * 1000; // 4 days before re-checking misses
 const STALL_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes before cleaning up stalled auto-cache jobs
 const WATCHED_HIDE_MS = 30 * 24 * 60 * 60 * 1000; // Hide watched scenes from Recs/Shuffle for 30 days
@@ -617,6 +619,68 @@ export function reconcilePendingCacheJobs(opts: {
   return { promoted, stillPending, stalledOrFailed };
 }
 
+interface StreamCacheMap {
+  entries: Record<string, { results: IndexerResult[]; updatedAt: number }>;
+}
+
+const STREAM_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (Easynews sig tokens stay fresh)
+
+/**
+ * Loads globally replicated pre-warmed stream candidates from Cloudflare KV (<30ms from Australia).
+ */
+export async function loadPrewarmedStreams(
+  kv: KVNamespace | undefined,
+  sceneId: string
+): Promise<IndexerResult[] | null> {
+  if (!kv) return null;
+  try {
+    const raw = (await kv.get(STREAMS_CACHE_KEY, 'json')) as StreamCacheMap | null;
+    const entry = raw?.entries?.[sceneId];
+    if (!entry || !Array.isArray(entry.results) || entry.results.length === 0) return null;
+    if (Date.now() - entry.updatedAt > STREAM_CACHE_TTL_MS) return null;
+    return entry.results;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePrewarmedStreamsBatch(
+  kv: KVNamespace | undefined,
+  updates: Array<{ sceneId: string; results: IndexerResult[] }>
+): Promise<void> {
+  if (!kv || updates.length === 0) return;
+  try {
+    const now = Date.now();
+    const existing = ((await kv.get(STREAMS_CACHE_KEY, 'json')) as StreamCacheMap | null)?.entries || {};
+    const merged: StreamCacheMap['entries'] = {};
+
+    // Keep non-expired existing entries
+    for (const [id, val] of Object.entries(existing)) {
+      if (val && now - val.updatedAt <= STREAM_CACHE_TTL_MS && Array.isArray(val.results)) {
+        merged[id] = val;
+      }
+    }
+    // Add/update new entries (keep top 4 best results per scene to stay compact in KV)
+    for (const u of updates) {
+      const top4 = [...u.results]
+        .sort((a, b) => b.matchScore - a.matchScore)
+        .slice(0, 4);
+      if (top4.length > 0) {
+        merged[u.sceneId] = { results: top4, updatedAt: now };
+      }
+    }
+
+    // Cap total cached scenes at MAX_STREAM_CACHE_SCENES (newest first)
+    const keys = Object.entries(merged)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, MAX_STREAM_CACHE_SCENES);
+    const trimmed: StreamCacheMap['entries'] = Object.fromEntries(keys);
+    await kv.put(STREAMS_CACHE_KEY, JSON.stringify({ entries: trimmed }));
+  } catch {
+    // Non-fatal
+  }
+}
+
 async function preWarmStreamCache(sceneId: string, results: IndexerResult[]): Promise<void> {
   if (results.length === 0) return;
   try {
@@ -861,8 +925,9 @@ export async function runBackgroundHarvest(
   let rejected = 0;
   let queuedForCache = 0;
   const confirmedEasynewsMisses: typeof toProbe = [];
+  const streamCacheUpdates: Array<{ sceneId: string; results: IndexerResult[] }> = [];
 
-  // Wave A: Easynews in gentle batches of 6 (and pre-warm stream cache for <1s clicks!)
+  // Wave A: Easynews in gentle batches of 6 (and pre-warm stream cache for <150ms clicks!)
   if (useEasynews && toProbe.length > 0) {
     const BATCH_SIZE = 6;
     const TIMEOUT_MS = 4500;
@@ -900,7 +965,8 @@ export async function runBackgroundHarvest(
         if (ok) {
           newlyVerified.push(toVerifiedRecord(entry.item, 'easynews', entry.popScore, entry.isFavPerf));
           added++;
-          // Pre-warm stream search cache so tapping Play loads in < 1 second!
+          streamCacheUpdates.push({ sceneId: entry.addonId, results: hits });
+          // Pre-warm local edge cache as well
           await preWarmStreamCache(entry.addonId, hits);
         } else if (!timedOut) {
           confirmedEasynewsMisses.push(entry);
@@ -1070,7 +1136,10 @@ export async function runBackgroundHarvest(
 
   library.scenes = mergedScenes.slice(0, MAX_LIBRARY_SCENES);
   library.cursor = cursor;
-  await saveVerifiedLibrary(kv, library);
+  await Promise.all([
+    saveVerifiedLibrary(kv, library),
+    savePrewarmedStreamsBatch(kv, streamCacheUpdates),
+  ]);
 
   return {
     added,
