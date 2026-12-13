@@ -19,7 +19,6 @@ import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { Stream } from '../types/stremio';
 import { signPayload } from '../utils/crypto';
-import { loadPrewarmedStreams } from '../utils/library';
 
 export interface ResolveTokenPayload {
   protocol: 'usenet' | 'torrent' | 'rd' | 'easynews';
@@ -30,7 +29,9 @@ export interface ResolveTokenPayload {
   exp: number; // Unix timestamp (seconds)
 }
 
-const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v9-search/';
+// Local PoP edge cache ONLY with short 10-minute TTL so Easynews sig tokens are ALWAYS fresh & local!
+const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v10-search/';
+const EDGE_SEARCH_TTL_SECONDS = 600;
 
 function getEdgeCache(): Cache | null {
   try {
@@ -61,7 +62,10 @@ async function writeEdgeSearchCache(sceneId: string, results: IndexerResult[]): 
     await cache.put(
       new Request(`${EDGE_SEARCH_PREFIX}${encodeURIComponent(sceneId)}`),
       new Response(JSON.stringify(results), {
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=21600' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': `public, max-age=${EDGE_SEARCH_TTL_SECONDS}`,
+        },
       })
     );
   } catch {
@@ -69,14 +73,12 @@ async function writeEdgeSearchCache(sceneId: string, results: IndexerResult[]): 
   }
 }
 
-async function runDeepIndexerSearch(
+async function searchAllProvidersForScene(
   config: ResolvedConfig,
-  mediaItem: NormalizedMediaItem,
-  seedEasynewsHits: IndexerResult[] = [],
-  skipFirstTwoEasynewsQueries = false
+  mediaItem: NormalizedMediaItem
 ): Promise<IndexerResult[]> {
   const { wave1, wave2 } = buildSearchQueryWaves(mediaItem);
-  if (wave1.length === 0 && wave2.length === 0) return seedEasynewsHits;
+  if (wave1.length === 0 && wave2.length === 0) return [];
 
   const newznabIndexers: NewznabIndexerConfig[] = [];
   if (config.nzbfinderUrl && config.nzbfinderApiKey) {
@@ -98,19 +100,15 @@ async function runDeepIndexerSearch(
     config.enableEasynews && config.easynewsUsername && config.easynewsPassword
   );
 
-  const runQueriesInParallel = async (
+  const runWave = async (
     queries: string[],
     timeoutMs: number,
-    includeExtraTorrentSites: boolean,
-    skipEasynewsCount = 0
+    includeSlowTorrentSites: boolean
   ): Promise<IndexerResult[]> => {
     const tasks: Array<Promise<IndexerResult[]>> = [];
     for (let qi = 0; qi < queries.length; qi++) {
       const q = queries[qi];
-      for (const idx of newznabIndexers) {
-        tasks.push(searchNewznab(idx, q, mediaItem));
-      }
-      if (useEasynews && qi >= skipEasynewsCount) {
+      if (useEasynews) {
         tasks.push(
           searchEasynews({
             username: config.easynewsUsername,
@@ -122,11 +120,16 @@ async function runDeepIndexerSearch(
         );
       }
       if (config.enableTorrents) {
-        tasks.push(searchApibay(q, mediaItem, timeoutMs));
         tasks.push(searchKnaben(q, mediaItem, timeoutMs));
-        if (includeExtraTorrentSites && qi < 2) {
+        tasks.push(searchApibay(q, mediaItem, timeoutMs));
+        if (includeSlowTorrentSites && qi < 2) {
           tasks.push(searchSolidtorrents(q, mediaItem, timeoutMs));
           tasks.push(searchBitsearch(q, mediaItem, timeoutMs));
+        }
+      }
+      if (qi < 2) {
+        for (const idx of newznabIndexers) {
+          tasks.push(searchNewznab(idx, q, mediaItem));
         }
       }
       if (config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey) {
@@ -145,24 +148,21 @@ async function runDeepIndexerSearch(
     return batches.flat();
   };
 
-  const collected: IndexerResult[] = [...seedEasynewsHits];
-  const wave1Res = await runQueriesInParallel(
-    wave1,
-    5500,
-    true,
-    skipFirstTwoEasynewsQueries ? 2 : 0
-  );
-  collected.push(...wave1Res);
+  // Wave 1: Snappy 3.5s parallel search across Easynews + Knaben + TPB + NZBFinder + Treasure Maps
+  // (Always returns Easynews + TorBox + Real-Debrid together without stalling on slow HTML scrapers!)
+  const collected = await runWave(wave1.slice(0, 3), 3500, false);
 
-  const instantHits = collected.filter(
+  const easynewsHits = collected.filter(
     (r) => r.protocol === 'easynews' && r.matchScore >= 45
   ).length;
-  const strongHits = collected.filter((r) => r.matchScore >= 50).length;
+  const torrentHits = collected.filter(
+    (r) => r.protocol === 'torrent' && r.matchScore >= 45
+  ).length;
 
-  // Bump timeout to 8s ONLY on Wave 2 when Wave 1 finds 0 instant streams
-  if (wave2.length > 0 && instantHits < 2 && strongHits < 5) {
-    const wave2Timeout = instantHits === 0 ? 8000 : 5500;
-    const fallback = await runQueriesInParallel(wave2, wave2Timeout, instantHits === 0, 0);
+  // Wave 2: Only when Wave 1 finds sparse results — bump to 7s and include BitSearch/SolidTorrents + aliases
+  if (wave2.length > 0 && easynewsHits < 2 && torrentHits < 3) {
+    const wave2Timeout = easynewsHits === 0 && torrentHits === 0 ? 7500 : 5000;
+    const fallback = await runWave(wave2.slice(0, 4), wave2Timeout, true);
     collected.push(...fallback);
   }
 
@@ -171,55 +171,26 @@ async function runDeepIndexerSearch(
 
 /**
  * Speculative prefetch called asynchronously when the user opens a video Detail page (/meta).
- * By the time the user taps Play 2 seconds later, streams are already cached in local Edge Cache!
+ * Runs the FULL Easynews + TorBox + Real-Debrid search in the user's local Cloudflare PoP
+ * so tapping Play 2 seconds later is instant AND includes all providers with fresh Easynews sigs!
  */
 export async function prefetchStreamsForScene(
   config: ResolvedConfig,
   rawId: string,
-  kv?: KVNamespace
+  _kv?: KVNamespace
 ): Promise<void> {
   try {
     const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
-    const [edgeHit, kvHit] = await Promise.all([
-      readEdgeSearchCache(id),
-      loadPrewarmedStreams(kv, id),
-    ]);
-    if (edgeHit || kvHit) return;
+    const existing = await readEdgeSearchCache(id);
+    if (existing) return;
 
     const metadata = new MetadataService(config);
     const mediaItem = await metadata.getMediaItem(id);
     if (!mediaItem) return;
 
-    const useEasynews = Boolean(
-      config.enableEasynews && config.easynewsUsername && config.easynewsPassword
-    );
-    const { wave1 } = buildSearchQueryWaves(mediaItem);
-
-    let fastHits: IndexerResult[] = [];
-    if (useEasynews && wave1.length > 0) {
-      const batches = await Promise.all(
-        wave1.slice(0, 2).map((q) =>
-          searchEasynews({
-            username: config.easynewsUsername,
-            password: config.easynewsPassword,
-            query: q,
-            mediaItem,
-            timeoutMs: 3200,
-          }).catch(() => [])
-        )
-      );
-      fastHits = batches.flat();
-    }
-
-    const strongFast = fastHits.filter((r) => r.matchScore >= 45).length;
-    if (strongFast >= 3) {
-      await writeEdgeSearchCache(id, fastHits);
-      return;
-    }
-
-    const deepResults = await runDeepIndexerSearch(config, mediaItem, fastHits, useEasynews);
-    if (deepResults.length > 0) {
-      await writeEdgeSearchCache(id, deepResults);
+    const results = await searchAllProvidersForScene(config, mediaItem);
+    if (results.length > 0) {
+      await writeEdgeSearchCache(id, results);
     }
   } catch {
     // Non-fatal background prefetch
@@ -231,30 +202,15 @@ export async function handleStream(
   rawId: string,
   origin: string,
   configPrefix: string,
-  extra?: {
+  _extra?: {
     kv?: KVNamespace;
     waitUntil?: (promise: Promise<unknown>) => void;
   }
 ): Promise<{ streams: Stream[] }> {
   const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
-  const useEasynews = Boolean(
-    config.enableEasynews && config.easynewsUsername && config.easynewsPassword
-  );
 
-  // Layer 1: Instant check against local Edge Cache & globally replicated Cloudflare KV
-  // (Skips StashDB getMediaItem & all indexers -> ~100-150ms!)
+  // Check local PoP Edge Cache (fresh 10-min TTL, populated by /meta prefetch or recent click)
   let allResults: IndexerResult[] | null = await readEdgeSearchCache(id);
-  if (!allResults && extra?.kv) {
-    allResults = await loadPrewarmedStreams(extra.kv, id);
-    if (allResults) {
-      // Mirror into local Edge Cache for sub-50ms repeat hits
-      const mirror = writeEdgeSearchCache(id, allResults);
-      if (extra.waitUntil) extra.waitUntil(mirror);
-      else await mirror;
-    }
-  }
-
-  let fastLaneEarlyExit = false;
 
   if (!allResults) {
     const metadata = new MetadataService(config);
@@ -264,50 +220,9 @@ export async function handleStream(
       return { streams: [] };
     }
 
-    const { wave1, wave2 } = buildSearchQueryWaves(mediaItem);
-    if (wave1.length === 0 && wave2.length === 0) {
-      return { streams: [] };
-    }
-
-    // Layer 2: Easynews Fast Lane (~0.8-1.2s) — never wait 5.5s for slow torrent/NZB indexers
-    // when Easynews already has 3+ strong instant streams!
-    let fastHits: IndexerResult[] = [];
-    if (useEasynews && wave1.length > 0) {
-      const fastBatches = await Promise.all(
-        wave1.slice(0, 2).map((q) =>
-          searchEasynews({
-            username: config.easynewsUsername,
-            password: config.easynewsPassword,
-            query: q,
-            mediaItem,
-            timeoutMs: 2800,
-          }).catch(() => [])
-        )
-      );
-      fastHits = fastBatches.flat();
-    }
-
-    const strongEasynews = fastHits.filter((r) => r.matchScore >= 45).length;
-
-    if (strongEasynews >= 3) {
-      allResults = fastHits;
-      fastLaneEarlyExit = true;
-      await writeEdgeSearchCache(id, fastHits);
-
-      // Silently enrich with TorBox/RD backups in the background without blocking this response
-      if (extra?.waitUntil) {
-        extra.waitUntil(
-          runDeepIndexerSearch(config, mediaItem, fastHits, true)
-            .then((enriched) => writeEdgeSearchCache(id, enriched))
-            .catch(() => undefined)
-        );
-      }
-    } else {
-      // Layer 3: Full Deep Lane for rare/niche scenes (< 3 Easynews hits)
-      allResults = await runDeepIndexerSearch(config, mediaItem, fastHits, useEasynews);
-      if (allResults.length > 0) {
-        await writeEdgeSearchCache(id, allResults);
-      }
+    allResults = await searchAllProvidersForScene(config, mediaItem);
+    if (allResults.length > 0) {
+      await writeEdgeSearchCache(id, allResults);
     }
   }
 
@@ -315,12 +230,12 @@ export async function handleStream(
     return { streams: [] };
   }
 
-  // Batch check TorBox cache status ONLY when we actually have Usenet/Torrent candidates
+  // Batch check TorBox cache status for Usenet & Torrents
   const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
   const realDebrid = new RealDebridClient(config.realDebridBaseUrl, config.realDebridApiKey);
   const useRd = config.enableRealDebrid && config.enableTorrents && realDebrid.isConfigured;
 
-  if (!fastLaneEarlyExit && torbox.isConfigured) {
+  if (torbox.isConfigured) {
     const usenetHashes = allResults
       .filter((r) => r.protocol === 'usenet' && r.cacheHash)
       .map((r) => r.cacheHash!);
@@ -443,8 +358,11 @@ export async function handleStream(
     }
   }
 
-  // Final order: Easynews #1 -> TorBox Cached #2 -> Real-Debrid backup #3, capped at Top 20
-  const instantStreams = [...easynewsStreams, ...torboxStreams, ...rdStreams].slice(0, 20);
+  // Balanced Top 20: ensure TorBox Cached & Real-Debrid backups are ALWAYS visible alongside Easynews!
+  const topEasynews = easynewsStreams.slice(0, 10);
+  const topTorbox = torboxStreams.slice(0, 5);
+  const topRd = rdStreams.slice(0, 5);
+  const instantStreams = [...topEasynews, ...topTorbox, ...topRd].slice(0, 20);
   if (instantStreams.length > 0) {
     return { streams: instantStreams };
   }

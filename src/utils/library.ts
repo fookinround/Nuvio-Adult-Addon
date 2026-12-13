@@ -1136,10 +1136,7 @@ export async function runBackgroundHarvest(
 
   library.scenes = mergedScenes.slice(0, MAX_LIBRARY_SCENES);
   library.cursor = cursor;
-  await Promise.all([
-    saveVerifiedLibrary(kv, library),
-    savePrewarmedStreamsBatch(kv, streamCacheUpdates),
-  ]);
+  await saveVerifiedLibrary(kv, library);
 
   return {
     added,
