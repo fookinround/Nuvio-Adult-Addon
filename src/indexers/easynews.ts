@@ -96,7 +96,8 @@ export async function searchEasynews(opts: {
     const json = (await res.json()) as EasynewsSearchResponse;
     if (!json.downURL || !Array.isArray(json.data)) return [];
 
-    const dlFarm = json.dlFarm || 'auto';
+    // Strictly pin Easynews to LA / US West Coast (lax) for direct Pacific route to Australia
+    const dlFarm = 'lax';
     const dlPort = json.dlPort || 443;
     const results: IndexerResult[] = [];
 

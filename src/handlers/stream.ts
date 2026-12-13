@@ -30,7 +30,7 @@ export interface ResolveTokenPayload {
 }
 
 // Local PoP edge cache ONLY with short 10-minute TTL so Easynews sig tokens are ALWAYS fresh & local!
-const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v10-search/';
+const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v11-search/';
 const EDGE_SEARCH_TTL_SECONDS = 600;
 
 function getEdgeCache(): Cache | null {
@@ -358,11 +358,11 @@ export async function handleStream(
     }
   }
 
-  // Balanced Top 20: ensure TorBox Cached & Real-Debrid backups are ALWAYS visible alongside Easynews!
-  const topEasynews = easynewsStreams.slice(0, 10);
-  const topTorbox = torboxStreams.slice(0, 5);
+  // Balanced Top 20: TorBox Cached (Australian CDN) #1 -> Easynews (LAX) #2 -> Real-Debrid #3
+  const topTorbox = torboxStreams.slice(0, 6);
+  const topEasynews = easynewsStreams.slice(0, 9);
   const topRd = rdStreams.slice(0, 5);
-  const instantStreams = [...topEasynews, ...topTorbox, ...topRd].slice(0, 20);
+  const instantStreams = [...topTorbox, ...topEasynews, ...topRd].slice(0, 20);
   if (instantStreams.length > 0) {
     return { streams: instantStreams };
   }

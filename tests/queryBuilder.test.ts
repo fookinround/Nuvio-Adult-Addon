@@ -185,9 +185,9 @@ describe('queryBuilder', () => {
     const cfg = resolveConfig({}, { minResolution: '1080p', cachedOnly: false });
     const ranked = rankAndFilterResults(base, cfg);
     expect(ranked.map((r) => r.title)).toEqual([
+      'Cached 1080p TorBox',
       'Easynews 1080p MP4',
       'Easynews 4K MP4',
-      'Cached 1080p TorBox',
       'Easynews Best Of Compilation',
     ]);
   });

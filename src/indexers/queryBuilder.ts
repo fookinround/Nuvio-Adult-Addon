@@ -445,9 +445,9 @@ const IPAD_RES_PREFERENCE: Record<IndexerResult['resolution'], number> = {
 };
 
 function providerRank(item: IndexerResult): number {
-  if (item.protocol === 'easynews') return 4;
-  if (item.cached) return 3; // TorBox cached Usenet or Torrent
-  if (item.protocol === 'torrent') return 2; // Real-Debrid / TorBox torrent
+  if (item.protocol !== 'easynews' && item.cached) return 4; // TorBox Cached (Australian CDN) #1
+  if (item.protocol === 'easynews') return 3; // Easynews (LAX) #2
+  if (item.protocol === 'torrent') return 2; // Real-Debrid / TorBox torrent #3
   return 1; // Uncached Usenet NZB (only shown when 0 instant streams exist)
 }
 
