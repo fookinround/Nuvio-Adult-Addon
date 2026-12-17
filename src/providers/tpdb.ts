@@ -200,8 +200,19 @@ export class TpdbClient {
     }
   }
 
+  private static readonly KNOWN_SITE_NUMERIC_IDS: Record<string, string> = {
+    '232e60de-089f-45e6-a6b2-403cac81e04f': '6485', // Score
+    '0fd24d62-7643-41d7-84c7-8ff8b90b6286': '8188', // Lacey Starr Productions
+    '4cc7db05-d56d-441b-80e9-1ebc34ec8821': '4532', // Older Women
+    '531cfa3c-6974-4058-8b0f-3755840fdcc9': '7746', // Mature XXX
+    '5c62afb6-a310-4608-81bf-1eebe24d17cc': '2202', // Porn Mega Load
+    'a900a8eb-31c2-42af-9aab-244216184eaa': '6100', // Mature NL
+  };
+
   async resolveSiteNumericId(idOrUuid: string): Promise<string | undefined> {
     if (/^\d+$/.test(idOrUuid)) return idOrUuid;
+    const known = TpdbClient.KNOWN_SITE_NUMERIC_IDS[idOrUuid.toLowerCase()];
+    if (known) return known;
     try {
       const data = await this.request<{ data?: TpdbSiteRaw }>(
         `/sites/${encodeURIComponent(idOrUuid)}`

@@ -987,7 +987,11 @@ export class MetadataService {
     const filter = this.config.contentFilter;
     const SCORE_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
     const effectiveSiteId = opts.q ? opts.siteId : opts.siteId ?? SCORE_SITE_ID;
-    const cacheKey = `v7:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const cacheKey = `v8:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const youthBlock =
+      /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes)|virgin|babysitter|stepdaughter|lil\s*sis|cheerleader)\b/i;
+    const matureSignal =
+      /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|mom|moms|mommy|mother|housewife|housewives|granny|gilf|grandma|30\+|40\+|50\+|60\+|aunt|stepmom|wife|wives)\b/i;
     return withEdgeCache(cacheKey, 900, async () => {
       if (this.tpdb.isConfigured) {
         try {
@@ -998,7 +1002,13 @@ export class MetadataService {
             siteId: effectiveSiteId,
           });
           const allowed = items
-            .filter((item) => isAllowedMediaItem(item, filter, { minYear: 2008 }))
+            .filter((item) => {
+              if (!isAllowedMediaItem(item, filter, { minYear: 2008 })) return false;
+              const text = [item.title, item.description || '', item.site?.name || '', ...(item.tags || [])].join(' ');
+              if (youthBlock.test(text)) return false;
+              if (!opts.q && !matureSignal.test(text)) return false;
+              return true;
+            })
             .slice(0, 30);
           if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {

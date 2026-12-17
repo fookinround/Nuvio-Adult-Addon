@@ -9,19 +9,150 @@ import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
 import { HUB_PAGE_SIZE, rotateShuffle } from './library';
+import { loadTasteProfile, type TasteProfile } from './profile';
 
 export const SCORE_TPDB_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
+
+export const FAVORITE_MOVIE_STUDIOS = [
+  { uuid: '232e60de-089f-45e6-a6b2-403cac81e04f', numericId: '6485', name: 'Score', inherentlyMature: false },
+  { uuid: '0fd24d62-7643-41d7-84c7-8ff8b90b6286', numericId: '8188', name: 'Lacey Starr Productions', inherentlyMature: true },
+  { uuid: '4cc7db05-d56d-441b-80e9-1ebc34ec8821', numericId: '4532', name: 'Older Women', inherentlyMature: true },
+  { uuid: '531cfa3c-6974-4058-8b0f-3755840fdcc9', numericId: '7746', name: 'Mature XXX', inherentlyMature: true },
+  { uuid: '5c62afb6-a310-4608-81bf-1eebe24d17cc', numericId: '2202', name: 'Porn Mega Load', inherentlyMature: false },
+  { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
+] as const;
+
+const INHERENTLY_MATURE_STUDIO_NAMES = new Set(
+  FAVORITE_MOVIE_STUDIOS.filter((s) => s.inherentlyMature).map((s) => s.name.toLowerCase())
+);
+const INHERENTLY_MATURE_STUDIO_IDS = new Set<string>(
+  FAVORITE_MOVIE_STUDIOS.filter((s) => s.inherentlyMature).flatMap((s) => [s.uuid, s.numericId])
+);
+
 const MOVIES_LIBRARY_KEY = 'verified_movies_v1';
-const MAX_VERIFIED_MOVIES = 300;
+const MAX_VERIFIED_MOVIES = 400;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
 const MIN_FULL_MOVIE_BYTES = 1.2 * 1024 ** 3; // 1.2 GB floor to exclude short single-scene clips
 const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
+
+const NON_MATURE_YOUTH_REGEX =
+  /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes|chick|chicks|slut|sluts|whore|whores)|fresh\s*out\s*of\s*high\s*school|high\s*school|virgin|babysitter|stepdaughter|daughter|lil\s*sis|little\s*sister|cheerleader|prom|naughty\s*student|18\s*year|19\s*year)\b/i;
+
+const MATURE_SIGNAL_REGEX =
+  /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx)\b/i;
+
+/**
+ * Strict mature/MILF/older filter for Full Movies.
+ * Rejects any youth/teen/college titles and requires either an inherently mature studio
+ * or explicit mature/MILF/cougar/older/mom/granny/housewife/30+/40+/50+ signals.
+ */
+export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
+  const haystack = [
+    item.title,
+    item.description || '',
+    item.site?.name || '',
+    ...(item.tags || []),
+  ].join(' ');
+
+  if (NON_MATURE_YOUTH_REGEX.test(haystack)) return false;
+
+  const siteId = (item.site?.id || '').toLowerCase();
+  const siteName = (item.site?.name || '').toLowerCase();
+  if (INHERENTLY_MATURE_STUDIO_IDS.has(siteId) || INHERENTLY_MATURE_STUDIO_NAMES.has(siteName)) {
+    return true;
+  }
+
+  return MATURE_SIGNAL_REGEX.test(haystack);
+}
 
 export function isFullMovieCandidate(hit: IndexerResult): boolean {
   if (hit.matchScore < 40) return false;
   if (SINGLE_SCENE_REGEX.test(hit.title)) return false;
   if (hit.sizeBytes > 0 && hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
   return true;
+}
+
+export interface MovieHarvestSource {
+  key: string;
+  label: string;
+  siteId?: string;
+  q?: string;
+}
+
+const CORE_MATURE_QUERIES = ['mature', 'milf', 'cougar', 'older woman', 'granny', 'housewife'];
+const GENERIC_SKIP_TAGS = new Set([
+  'hd',
+  '4k',
+  'straight',
+  'hardcore',
+  'gonzo',
+  'indoors',
+  'bedroom',
+  'living room',
+  'caucasian',
+  'white',
+  'blonde',
+  'brunette',
+  'redhead',
+  'one on one',
+  '1 on 1',
+  'blowjob',
+  'cumshot',
+  'facial',
+  'creampie',
+  'vaginal',
+  'cowgirl',
+  'doggy style',
+  'missionary',
+]);
+
+/**
+ * Builds the round-robin source list: all 6 favorite studios + core mature queries +
+ * dynamic mature-paired queries from the user's top liked/watched scene tags.
+ */
+export function buildMovieHarvestSources(profile: TasteProfile): MovieHarvestSource[] {
+  const sources: MovieHarvestSource[] = FAVORITE_MOVIE_STUDIOS.map((studio) => ({
+    key: `site:${studio.numericId}`,
+    label: studio.name,
+    siteId: studio.numericId,
+  }));
+
+  const seenQueries = new Set<string>();
+  const addQuery = (q: string) => {
+    const clean = q.trim().toLowerCase();
+    if (!clean || seenQueries.has(clean)) return;
+    seenQueries.add(clean);
+    sources.push({ key: `q:${clean}`, label: `Tag: ${clean}`, q: clean });
+  };
+
+  // Prioritize the user's top watched/liked scene tags (paired with "mature"/"milf" if not already mature)
+  const topSceneTags = Object.entries(profile.tagWeights || {})
+    .sort((a, b) => b[1] - a[1])
+    .map(([tag]) => tag.trim())
+    .filter((tag) => {
+      const lower = tag.toLowerCase();
+      return (
+        tag.length >= 3 &&
+        tag.length <= 28 &&
+        !GENERIC_SKIP_TAGS.has(lower) &&
+        !NON_MATURE_YOUTH_REGEX.test(lower)
+      );
+    })
+    .slice(0, 6);
+
+  for (const tag of topSceneTags) {
+    if (MATURE_SIGNAL_REGEX.test(tag)) {
+      addQuery(tag);
+    } else {
+      addQuery(`mature ${tag}`);
+    }
+  }
+
+  for (const q of CORE_MATURE_QUERIES) {
+    addQuery(q);
+  }
+
+  return sources;
 }
 
 export interface VerifiedMovieRecord {
@@ -36,11 +167,13 @@ export interface VerifiedMoviesLibrary {
   movies: VerifiedMovieRecord[];
   rejectedIds: Record<string, number>;
   nextPage: number;
+  sourceIndex: number;
+  sourcePages: Record<string, number>;
   updatedAt: number;
 }
 
 export function emptyVerifiedMoviesLibrary(): VerifiedMoviesLibrary {
-  return { movies: [], rejectedIds: {}, nextPage: 1, updatedAt: 0 };
+  return { movies: [], rejectedIds: {}, nextPage: 1, sourceIndex: 0, sourcePages: {}, updatedAt: 0 };
 }
 
 export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMoviesLibrary> {
@@ -52,6 +185,8 @@ export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMovi
       movies: Array.isArray(raw.movies) ? raw.movies : [],
       rejectedIds: raw.rejectedIds && typeof raw.rejectedIds === 'object' ? raw.rejectedIds : {},
       nextPage: typeof raw.nextPage === 'number' && raw.nextPage >= 1 ? raw.nextPage : 1,
+      sourceIndex: typeof raw.sourceIndex === 'number' && raw.sourceIndex >= 0 ? raw.sourceIndex : 0,
+      sourcePages: raw.sourcePages && typeof raw.sourcePages === 'object' ? raw.sourcePages : {},
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
     };
   } catch {
@@ -89,12 +224,14 @@ export interface MovieHarvestResult {
   probed: number;
   totalVerified: number;
   nextPage: number;
+  sourcesChecked?: string[];
   rawFetched?: number;
   error?: string;
 }
 
 /**
- * Background harvester for Full DVD Movies (Score on ThePornDB -> verified instant-playable on Easynews LAX / TorBox).
+ * Background harvester for Full DVD Movies (6 favorite mature studios + tag-matched similar
+ * mature movies on ThePornDB -> verified instant-playable on Easynews LAX / TorBox).
  */
 export async function runMovieHarvest(
   config: ResolvedConfig,
@@ -102,8 +239,7 @@ export async function runMovieHarvest(
   opts: { maxProbes?: number; siteId?: string } = {}
 ): Promise<MovieHarvestResult> {
   const maxProbes = opts.maxProbes ?? 12;
-  const siteId = opts.siteId ?? SCORE_TPDB_SITE_ID;
-  const lib = await loadVerifiedMovies(kv);
+  const [lib, profile] = await Promise.all([loadVerifiedMovies(kv), loadTasteProfile(kv)]);
 
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
   const useEasynews = Boolean(
@@ -130,26 +266,47 @@ export async function runMovieHarvest(
   }
   lib.rejectedIds = cleanRejected;
 
+  const sources: MovieHarvestSource[] = opts.siteId
+    ? [{ key: `site:${opts.siteId}`, label: opts.siteId, siteId: opts.siteId }]
+    : buildMovieHarvestSources(profile);
+
   const existingIds = new Set(lib.movies.map((m) => m.id));
   const toProbe: Array<{ item: NormalizedMediaItem; addonId: string; queries: string[] }> = [];
-  let page = lib.nextPage;
+  let sourceIdx = lib.sourceIndex % Math.max(1, sources.length);
   let rawFetched = 0;
   let lastError: string | undefined;
+  const sourcesChecked: string[] = [];
 
-  for (let hop = 0; hop < 3 && toProbe.length < maxProbes; hop++) {
+  // Pull up to 4 sources per harvest pass so every run mixes studios + tag-matched movies
+  const maxHops = Math.min(4, sources.length);
+  const perSourceCap = Math.max(3, Math.ceil(maxProbes / 2));
+
+  for (let hop = 0; hop < maxHops && toProbe.length < maxProbes; hop++) {
+    const src = sources[sourceIdx];
+    const currentPage = lib.sourcePages[src.key] ?? 1;
+    sourcesChecked.push(`${src.label} (p${currentPage})`);
+
     let rawPage: NormalizedMediaItem[] = [];
     try {
-      rawPage = await tpdb.listMovies({ page, perPage: 50, siteId });
+      rawPage = await tpdb.listMovies({
+        page: currentPage,
+        perPage: 50,
+        siteId: src.siteId,
+        q: src.q,
+      });
       rawFetched += rawPage.length;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      break;
+      sourceIdx = (sourceIdx + 1) % sources.length;
+      continue;
     }
 
     const reachedEnd = rawPage.length < 50;
+    let pickedFromSource = 0;
     for (const item of rawPage) {
-      if (toProbe.length >= maxProbes) break;
+      if (toProbe.length >= maxProbes || pickedFromSource >= perSourceCap) break;
       if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2008 })) continue;
+      if (!isMatureFullMovie(item)) continue;
       const addonId = buildAddonId(item.source, item.kind, item.id);
       if (existingIds.has(addonId) || lib.rejectedIds[addonId]) continue;
 
@@ -159,11 +316,15 @@ export async function runMovieHarvest(
 
       existingIds.add(addonId);
       toProbe.push({ item, addonId, queries });
+      pickedFromSource++;
     }
 
-    page = reachedEnd || page >= 15 ? 1 : page + 1;
-    if (rawPage.length === 0) break;
+    lib.sourcePages[src.key] = reachedEnd || currentPage >= 10 ? 1 : currentPage + 1;
+    sourceIdx = (sourceIdx + 1) % sources.length;
   }
+
+  lib.sourceIndex = sourceIdx;
+  const page = lib.nextPage;
 
   let added = 0;
   let rejected = 0;
@@ -286,6 +447,7 @@ export async function runMovieHarvest(
     probed: toProbe.length,
     totalVerified: lib.movies.length,
     nextPage: page,
+    sourcesChecked,
     rawFetched,
     ...(lastError ? { error: lastError } : {}),
   };
