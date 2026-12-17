@@ -146,10 +146,13 @@ app.get('/:config/catalog/:type/:id', async (c) => {
 function triggerMetaPrefetch(
   c: Context<{ Bindings: Env }>,
   config: ResolvedConfig,
-  type: string,
+  _type: string,
   rawId: string
 ) {
-  if (type !== 'movie') return;
+  const decoded = decodeURIComponent(rawId);
+  const isPlayable =
+    decoded.includes(':scene:') || decoded.includes(':movie:') || decoded.includes(':jav:');
+  if (!isPlayable) return;
   try {
     c.executionCtx.waitUntil(prefetchStreamsForScene(config, rawId, c.env.ADDON_PREFS));
   } catch {

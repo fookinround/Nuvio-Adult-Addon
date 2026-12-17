@@ -261,5 +261,24 @@ describe('queryBuilder', () => {
     // Diacritic folding: Chloe matches Chloé
     expect(scoreCandidate('50PlusMILFs.26.10.09.Chloe.Surreal.1080p', pmlScene)).toBeGreaterThanOrEqual(80);
   });
+
+  it('generates volume/number query variants and boosts title-only Full Movie DVD matches', () => {
+    const dvd: NormalizedMediaItem = {
+      id: 'm-1',
+      source: 'tpdb',
+      kind: 'movie',
+      title: 'MILF Jugs 8',
+      date: '2024-03-10',
+      site: { id: '6485', source: 'tpdb', name: 'Score' },
+      performers: [],
+      tags: ['MILF', 'Big Tits'],
+    };
+    const waves = buildSearchQueryWaves(dvd);
+    expect(waves.wave1).toContain('MILF Jugs 8');
+    expect(waves.wave1).toContain('MILF Jugs 08');
+    expect(waves.wave2).toContain('MILF Jugs Vol 8');
+    // Title-only DVD filename without studio/date/performers should score >= 65
+    expect(scoreCandidate('MILF.Jugs.Vol.08.XXX.1080p.WEB-DL.mp4', dvd)).toBeGreaterThanOrEqual(65);
+  });
 });
 

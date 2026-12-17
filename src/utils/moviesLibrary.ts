@@ -705,13 +705,23 @@ export async function runMovieHarvest(
     easynewsMisses.push(...toProbe);
   }
 
-  // Wave B: Search Knaben + TPB + SolidTorrents + BitSearch, check batched TorBox cache,
-  // and probe Real-Debrid for instant hits + favorite-studio auto-caching
+  // Wave B: Search Knaben + TPB + SolidTorrents + BitSearch + NZBFinder + Treasure Maps,
+  // batch-check TorBox Torrent & Usenet caches, and probe Real-Debrid for instant hits + favorite-studio auto-caching
   if ((useTorbox || useRd) && easynewsMisses.length > 0) {
-    const torrentLists: Array<{
+    const newznabIndexers: Array<{ name: string; baseUrl: string; apiKey: string }> = [];
+    if (config.nzbfinderApiKey) {
+      newznabIndexers.push({ name: 'NZBFinder', baseUrl: config.nzbfinderUrl, apiKey: config.nzbfinderApiKey });
+    }
+    if (config.treasuremapsApiKey) {
+      newznabIndexers.push({ name: 'TreasureMaps', baseUrl: config.treasuremapsUrl, apiKey: config.treasuremapsApiKey });
+    }
+
+    const candidateLists: Array<{
       entry: (typeof easynewsMisses)[number];
-      validHits: IndexerResult[];
-      validHashes: string[];
+      validTorrents: IndexerResult[];
+      validTorrentHashes: string[];
+      validNzbs: IndexerResult[];
+      validUsenetHashes: string[];
     }> = [];
 
     const INDEXER_BATCH = 5;
@@ -720,40 +730,62 @@ export async function runMovieHarvest(
       const batchRes = await Promise.all(
         batch.map(async (entry) => {
           const q = entry.queries[0];
-          const [knaben, apibay, solid, bitsearch] = await Promise.all([
+          const [knaben, apibay, solid, bitsearch, ...nzbLists] = await Promise.all([
             searchKnaben(q, entry.item).catch(() => []),
             searchApibay(q, entry.item).catch(() => []),
             searchSolidtorrents(q, entry.item).catch(() => []),
             searchBitsearch(q, entry.item).catch(() => []),
+            ...newznabIndexers.map((idx) => searchNewznab(idx, q, entry.item).catch(() => [])),
           ]);
           const seenHash = new Set<string>();
-          const validHits: IndexerResult[] = [];
+          const validTorrents: IndexerResult[] = [];
           for (const h of [...knaben, ...apibay, ...solid, ...bitsearch]) {
             if (!h.infoHash || !isFullMovieCandidate(h)) continue;
             const hash = h.infoHash.toLowerCase();
             if (seenHash.has(hash)) continue;
             seenHash.add(hash);
-            validHits.push(h);
+            validTorrents.push(h);
           }
-          validHits.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0) || b.matchScore - a.matchScore);
-          const validHashes = validHits.map((h) => h.infoHash!.toLowerCase());
-          return { entry, validHits, validHashes };
+          validTorrents.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0) || b.matchScore - a.matchScore);
+          const validTorrentHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
+
+          const validNzbs = nzbLists
+            .flat()
+            .filter((h) => isFullMovieCandidate(h) && Boolean(h.downloadUrl))
+            .sort((a, b) => b.matchScore - a.matchScore);
+          const validUsenetHashes = validNzbs
+            .map((h) => h.cacheHash?.toLowerCase())
+            .filter((h): h is string => Boolean(h));
+
+          return { entry, validTorrents, validTorrentHashes, validNzbs, validUsenetHashes };
         })
       );
-      torrentLists.push(...batchRes);
+      candidateLists.push(...batchRes);
     }
 
-    const allHashes = Array.from(new Set(torrentLists.flatMap((t) => t.validHashes)));
-    const cachedHashes =
-      useTorbox && allHashes.length > 0
-        ? await torbox.checkTorrentCached(allHashes).catch(() => new Set<string>())
-        : new Set<string>();
+    const allTorrentHashes = Array.from(new Set(candidateLists.flatMap((t) => t.validTorrentHashes)));
+    const allUsenetHashes = Array.from(new Set(candidateLists.flatMap((t) => t.validUsenetHashes)));
+    const [cachedTorrentHashes, cachedUsenetHashes] = useTorbox
+      ? await Promise.all([
+          allTorrentHashes.length > 0
+            ? torbox.checkTorrentCached(allTorrentHashes).catch(() => new Set<string>())
+            : Promise.resolve(new Set<string>()),
+          allUsenetHashes.length > 0
+            ? torbox.checkUsenetCached(allUsenetHashes).catch(() => new Set<string>())
+            : Promise.resolve(new Set<string>()),
+        ])
+      : [new Set<string>(), new Set<string>()];
 
     let rdProbesThisRun = 0;
     const MAX_RD_PROBES_PER_RUN = 5;
 
-    for (const { entry, validHits, validHashes } of torrentLists) {
-      if (useTorbox && validHashes.some((h) => cachedHashes.has(h))) {
+    for (const { entry, validTorrents, validTorrentHashes, validNzbs, validUsenetHashes } of candidateLists) {
+      const hasCachedTorbox =
+        useTorbox &&
+        (validTorrentHashes.some((h) => cachedTorrentHashes.has(h)) ||
+          validUsenetHashes.some((h) => cachedUsenetHashes.has(h)));
+
+      if (hasCachedTorbox) {
         newlyVerified.push({
           id: entry.addonId,
           preview: mediaItemToMetaPreview(entry.item),
@@ -769,7 +801,9 @@ export async function runMovieHarvest(
       }
 
       // Real-Debrid instant-cache check (if RD already has it cached, status='downloaded' immediately!)
-      const bestTorrent = validHits.find((h) => h.magnetUrl && (h.seeders ?? 0) >= 1) ?? validHits.find((h) => h.magnetUrl);
+      const bestTorrent =
+        validTorrents.find((h) => h.magnetUrl && (h.seeders ?? 0) >= 1) ??
+        validTorrents.find((h) => h.magnetUrl);
       if (useRd && bestTorrent?.magnetUrl && rdProbesThisRun < MAX_RD_PROBES_PER_RUN) {
         rdProbesThisRun++;
         try {
@@ -826,9 +860,31 @@ export async function runMovieHarvest(
         lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
         queuedForCache < 2
       ) {
-        // Quietly auto-cache rare uncached favorite-studio movie into TorBox (torrent or NZB)
+        // Quietly auto-cache rare uncached favorite-studio movie into TorBox (Usenet NZB first since it's fast, then seeded torrent)
         let queued = false;
-        if (bestTorrent?.magnetUrl && (bestTorrent.seeders ?? 0) >= 1) {
+        const bestNzb = validNzbs[0];
+        if (bestNzb?.downloadUrl) {
+          const torboxId = await torbox
+            .createUsenetDownload(bestNzb.downloadUrl, bestNzb.title)
+            .catch(() => 0);
+          if (torboxId) {
+            lib.pendingCache.push({
+              id: entry.addonId,
+              preview: mediaItemToMetaPreview(entry.item),
+              date: entry.item.date,
+              studioName: entry.item.site?.name,
+              isFavoriteStudio: true,
+              tags: entry.item.tags,
+              protocol: 'usenet',
+              externalId: String(torboxId),
+              queuedAt: now,
+            });
+            lib.dailyCacheCount++;
+            queuedForCache++;
+            queued = true;
+          }
+        }
+        if (!queued && bestTorrent?.magnetUrl && (bestTorrent.seeders ?? 0) >= 1) {
           const torboxId = await torbox
             .createTorrent(bestTorrent.magnetUrl)
             .catch(() => 0);
@@ -847,39 +903,6 @@ export async function runMovieHarvest(
             lib.dailyCacheCount++;
             queuedForCache++;
             queued = true;
-          }
-        }
-        if (!queued && config.nzbfinderApiKey) {
-          const nzbHits = await searchNewznab(
-            {
-              name: 'NZBFinder',
-              baseUrl: config.nzbfinderUrl,
-              apiKey: config.nzbfinderApiKey,
-            },
-            entry.queries[0],
-            entry.item
-          ).catch(() => []);
-          const bestNzb = nzbHits.find((h) => isFullMovieCandidate(h) && h.downloadUrl);
-          if (bestNzb?.downloadUrl) {
-            const torboxId = await torbox
-              .createUsenetDownload(bestNzb.downloadUrl, bestNzb.title)
-              .catch(() => 0);
-            if (torboxId) {
-              lib.pendingCache.push({
-                id: entry.addonId,
-                preview: mediaItemToMetaPreview(entry.item),
-                date: entry.item.date,
-                studioName: entry.item.site?.name,
-                isFavoriteStudio: true,
-                tags: entry.item.tags,
-                protocol: 'usenet',
-                externalId: String(torboxId),
-                queuedAt: now,
-              });
-              lib.dailyCacheCount++;
-              queuedForCache++;
-              queued = true;
-            }
           }
         }
         if (!queued) {

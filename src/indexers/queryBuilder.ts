@@ -213,13 +213,39 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
       pushTo(wave2, shortTitle);
     }
   } else {
-    // Full Movies & JAV: lead with exact movie title (e.g. "MILF Jugs 8"), title + year, and studio + title
+    // Full Movies & JAV: lead with exact title, volume/number variants (Vol 8 / 08 / 8),
+    // apostrophe-stripped title, studio + title, and title + year
     const year = item.date?.slice(0, 4);
-    const cleanMovieTitle = foldDiacritics(item.title || '').replace(/[^\w\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (cleanMovieTitle) pushTo(wave1, cleanMovieTitle);
-    if (cleanMovieTitle && year) pushTo(wave1, `${cleanMovieTitle} ${year}`);
-    if (studioCompact && cleanMovieTitle) pushTo(wave1, `${studioCompact} ${cleanMovieTitle}`);
+    const cleanMovieTitle = foldDiacritics(item.title || '')
+      .replace(/\.\.\./g, ' ')
+      .replace(/['’`]/g, '')
+      .replace(/[^\w\s-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (cleanMovieTitle) {
+      pushTo(wave1, cleanMovieTitle);
+
+      // Normalize trailing volume numbers: "MILF Jugs Vol 8" <-> "MILF Jugs 8" <-> "MILF Jugs 08"
+      const volMatch = cleanMovieTitle.match(/^(.*?)\s+(?:vol\.?|volume|#)?\s*0*(\d{1,2})$/i);
+      if (volMatch) {
+        const base = volMatch[1].trim();
+        const num = Number.parseInt(volMatch[2], 10);
+        if (base.length >= 3 && Number.isFinite(num)) {
+          const plain = `${base} ${num}`;
+          const padded = num < 10 ? `${base} 0${num}` : undefined;
+          const withVol = `${base} Vol ${num}`;
+          pushTo(wave1, plain);
+          if (padded) pushTo(wave1, padded);
+          pushTo(wave2, withVol);
+        }
+      }
+
+      if (studioCompact) pushTo(wave1, `${studioCompact} ${cleanMovieTitle}`);
+      if (year) pushTo(wave2, `${cleanMovieTitle} ${year}`);
+    }
     if (shortTitle && year) pushTo(wave2, `${shortTitle} ${year}`);
+    if (primaryPerformer && studioCompact) pushTo(wave2, `${studioCompact} ${primaryPerformer}`);
     if (primaryPerformer && cleanMovieTitle) pushTo(wave2, `${primaryPerformer} ${cleanMovieTitle}`);
   }
 
@@ -420,6 +446,25 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
   if (titleTokens.length > 0) {
     titleHits = titleTokens.filter((t) => normRelease.includes(t)).length;
     score += Math.round((titleHits / titleTokens.length) * 25);
+  }
+
+  // Full Movie DVD title & volume-number boost (DVD filenames often omit studio/date/performers)
+  if (item.kind === 'movie') {
+    const cleanMovie = cleanToken(item.title).replace(/\b(vol|volume)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    const movieWords = cleanMovie.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w));
+    if (movieWords.length > 0) {
+      const releaseNormNum = normRelease.replace(/\b0+(\d)\b/g, '$1');
+      const matchedWords = movieWords.filter((w) => {
+        const wNorm = w.replace(/^0+(\d)$/, '$1');
+        return releaseNormNum.includes(wNorm);
+      }).length;
+      const ratio = matchedWords / movieWords.length;
+      if (ratio >= 0.99 && movieWords.length >= 2) {
+        score = Math.max(score, 65);
+      } else if (ratio >= 0.75 && matchedWords >= 2) {
+        score = Math.max(score, 48);
+      }
+    }
   }
 
   // Relaxed niche/indie boost: Performer + (2+ title words OR date within ±30d) is a reliable niche match
