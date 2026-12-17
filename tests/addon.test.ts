@@ -62,6 +62,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'stash-row-lesbian',
       'stash-throwbacks',
       'stash-long-scenes',
+      'tpdb-movies',
       'tpdb-scenes',
       'stash-tags',
       'tpdb-studios',

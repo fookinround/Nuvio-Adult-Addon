@@ -224,6 +224,15 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       },
       {
         type: 'movie',
+        id: 'tpdb-movies',
+        name: 'Full Movies',
+        extra: [
+          { name: 'search', isRequired: false },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
         id: 'tpdb-scenes',
         name: 'Adult Scenes',
         extra: [
@@ -269,11 +278,11 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     });
   }
 
-  if (config.catalogs.includes('movies')) {
+  if (config.catalogs.includes('movies') && !config.catalogs.includes('scenes')) {
     catalogs.push({
       type: 'movie',
       id: 'tpdb-movies',
-      name: 'Adult Movies',
+      name: 'Full Movies',
       extra: [
         { name: 'search', isRequired: false },
         { name: 'skip', isRequired: false },
@@ -295,7 +304,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '2.0.0',
+    version: '2.1.0',
     name: config.addonName,
     description:
       'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',

@@ -213,12 +213,14 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
       pushTo(wave2, shortTitle);
     }
   } else {
-    // Movies & JAV fallback
+    // Full Movies & JAV: lead with exact movie title (e.g. "MILF Jugs 8"), title + year, and studio + title
     const year = item.date?.slice(0, 4);
-    if (shortTitle && year) pushTo(wave1, `${shortTitle} ${year}`);
-    if (studioCompact && shortTitle) pushTo(wave1, `${studioCompact} ${shortTitle}`);
-    if (primaryPerformer && shortTitle) pushTo(wave2, `${primaryPerformer} ${shortTitle}`);
-    if (item.title) pushTo(wave2, item.title);
+    const cleanMovieTitle = foldDiacritics(item.title || '').replace(/[^\w\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleanMovieTitle) pushTo(wave1, cleanMovieTitle);
+    if (cleanMovieTitle && year) pushTo(wave1, `${cleanMovieTitle} ${year}`);
+    if (studioCompact && cleanMovieTitle) pushTo(wave1, `${studioCompact} ${cleanMovieTitle}`);
+    if (shortTitle && year) pushTo(wave2, `${shortTitle} ${year}`);
+    if (primaryPerformer && cleanMovieTitle) pushTo(wave2, `${primaryPerformer} ${cleanMovieTitle}`);
   }
 
   return {

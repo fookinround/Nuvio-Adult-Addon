@@ -200,11 +200,19 @@ export class TpdbClient {
     }
   }
 
-  async listMovies(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedMediaItem[]> {
+  async listMovies(opts: {
+    page?: number;
+    perPage?: number;
+    q?: string;
+    siteId?: string;
+    orderBy?: string;
+  } = {}): Promise<NormalizedMediaItem[]> {
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/movies', {
       page: opts.page ?? 1,
       per_page: opts.perPage ?? 25,
       q: opts.q,
+      site_id: opts.siteId,
+      orderBy: opts.orderBy ?? 'date',
     });
     return (data.data || []).map((item) => normalizeMediaItem(item, 'movie'));
   }

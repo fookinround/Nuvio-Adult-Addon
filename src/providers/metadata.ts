@@ -186,7 +186,7 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
     type: 'movie',
     name: title,
     poster: item.poster,
-    posterShape: 'landscape',
+    posterShape: item.kind === 'movie' ? 'poster' : 'landscape',
     background: frameHeroBackdropUrl(item.background || item.poster),
     description: summaryParts.join(' • ') || item.description,
     releaseInfo: item.date || undefined,
@@ -983,35 +983,35 @@ export class MetadataService {
     });
   }
 
-  async listMovies(opts: { page?: number; q?: string }): Promise<MetaPreview[]> {
+  async listMovies(opts: { page?: number; q?: string; siteId?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const cacheKey = `v6:catalog:movies:${filter}:${this.tmdb.isConfigured ? 'tmdb' : 'nzb'}:${opts.page ?? 1}:${opts.q ?? ''}`;
+    const SCORE_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
+    const effectiveSiteId = opts.q ? opts.siteId : opts.siteId ?? SCORE_SITE_ID;
+    const cacheKey = `v7:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${opts.q ?? ''}`;
     return withEdgeCache(cacheKey, 900, async () => {
-      if (this.tmdb.isConfigured) {
+      if (this.tpdb.isConfigured) {
         try {
-          const items = await this.tmdb.listAdultMovies({ page: opts.page, q: opts.q });
-          const allowed = items.filter((item) => isAllowedMediaItem(item, filter)).slice(0, 25);
+          const items = await this.tpdb.listMovies({
+            page: opts.page,
+            perPage: 50,
+            q: opts.q,
+            siteId: effectiveSiteId,
+          });
+          const allowed = items
+            .filter((item) => isAllowedMediaItem(item, filter, { minYear: 2008 }))
+            .slice(0, 30);
           if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {
-          // Fall through to NZBFinder
+          // Fall through
         }
       }
 
       const nzbMovies = await listIndexerMovies(this.config, { page: opts.page, q: opts.q });
-      const allowedNzb = nzbMovies.filter((item) => isAllowedMediaItem(item, filter)).slice(0, 25);
+      const allowedNzb = nzbMovies
+        .filter((item) => isAllowedMediaItem(item, filter, { minYear: 2008 }))
+        .slice(0, 30);
       if (allowedNzb.length > 0) return allowedNzb.map(mediaItemToMetaPreview);
 
-      if (this.tpdb.isConfigured) {
-        try {
-          const items = await this.tpdb.listMovies({ page: opts.page, perPage: 40, q: opts.q });
-          return items
-            .filter((item) => isAllowedMediaItem(item, filter))
-            .slice(0, 25)
-            .map(mediaItemToMetaPreview);
-        } catch {
-          return [];
-        }
-      }
       return [];
     });
   }

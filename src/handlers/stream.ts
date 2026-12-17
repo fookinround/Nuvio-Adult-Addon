@@ -259,7 +259,19 @@ export async function handleStream(
     }
   }
 
-  const ranked = rankAndFilterResults(allResults, config);
+  const isFullMovie = id.includes(':movie:');
+  const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
+  const effectiveResults = isFullMovie
+    ? (() => {
+        const noSingleScenes = allResults.filter((r) => !SINGLE_SCENE_REGEX.test(r.title));
+        const fullSized = noSingleScenes.filter(
+          (r) => r.sizeBytes === 0 || r.sizeBytes >= 1.2 * 1024 ** 3
+        );
+        return fullSized.length > 0 ? fullSized : noSingleScenes;
+      })()
+    : allResults;
+
+  const ranked = rankAndFilterResults(effectiveResults, config);
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6-hour token validity
   const prefix = configPrefix ? `/${configPrefix}` : '';
 
@@ -363,7 +375,7 @@ export async function handleStream(
   const topEasynews = easynewsStreams.slice(0, 9);
   const topRd = rdStreams.slice(0, 5);
   const instantStreams = [...topTorbox, ...topEasynews, ...topRd].slice(0, 20);
-  if (instantStreams.length > 0) {
+  if (instantStreams.length > 0 || isFullMovie) {
     return { streams: instantStreams };
   }
 

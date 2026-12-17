@@ -11,6 +11,7 @@ import { EASYNEWS_PINNED_FARM } from './indexers/easynews';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
 import { loadVerifiedLibrary, runBackgroundHarvest } from './utils/library';
+import { loadVerifiedMovies, runMovieHarvest } from './utils/moviesLibrary';
 import { ackBackupQueueItems, loadTasteProfile, recordScenePlay } from './utils/profile';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -286,13 +287,26 @@ app.post('/:config/admin/warm', async (c) => {
   return c.json({ ok: true, ...res });
 });
 
+app.post('/:config/admin/warm-movies', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const maxProbesParam = Number.parseInt(c.req.query('max') || '12', 10);
+  const maxProbes = Number.isFinite(maxProbesParam) ? Math.min(20, Math.max(4, maxProbesParam)) : 12;
+  const res = await runMovieHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes });
+  return c.json({ ok: true, ...res });
+});
+
 app.get('/:config/admin/library-status', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const lib = await loadVerifiedLibrary(c.env.ADDON_PREFS);
+  const [lib, moviesLib] = await Promise.all([
+    loadVerifiedLibrary(c.env.ADDON_PREFS),
+    loadVerifiedMovies(c.env.ADDON_PREFS),
+  ]);
   return c.json({
     ok: true,
     totalVerified: lib.scenes.length,
+    totalVerifiedMovies: moviesLib.movies.length,
     totalRejected: Object.keys(lib.rejectedIds).length,
     pendingCount: lib.pendingCache.length,
     dailyCacheCount: lib.dailyCacheCount,
@@ -306,6 +320,11 @@ export default {
   request: app.request.bind(app),
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const config = resolveConfig(env, {});
-    ctx.waitUntil(runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 18 }));
+    ctx.waitUntil(
+      Promise.all([
+        runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 18 }),
+        runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 8 }),
+      ])
+    );
   },
 };

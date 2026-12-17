@@ -16,6 +16,7 @@ import {
   selectTagFromLibrary,
   selectThrowbacksFromLibrary,
 } from '../utils/library';
+import { loadVerifiedMovies, selectVerifiedMovies } from '../utils/moviesLibrary';
 import { loadTasteProfile } from '../utils/profile';
 
 export interface ParsedExtra {
@@ -182,6 +183,12 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'tpdb-movies') {
+    if (!extra.search) {
+      const moviesLib = await loadVerifiedMovies(kv);
+      if (moviesLib.movies.length > 0) {
+        return { metas: selectVerifiedMovies(moviesLib, page, HUB_PAGE_SIZE) };
+      }
+    }
     const metas = await metadata.listMovies({ page, q: extra.search });
     return { metas };
   }
