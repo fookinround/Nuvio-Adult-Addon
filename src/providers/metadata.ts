@@ -1285,7 +1285,7 @@ export class MetadataService {
     if (!parsed) return null;
     const filter = this.config.contentFilter;
 
-    return withEdgeCache(`v5:meta:${filter}:${addonId}`, 1800, async () => {
+    return withEdgeCache(`v6:meta:${filter}:${addonId}`, 1800, async () => {
       if (parsed.kind === 'scene' || parsed.kind === 'movie' || parsed.kind === 'jav') {
         const item = await this.getMediaItem(addonId);
         return item ? mediaItemToMetaDetail(item) : null;
@@ -1295,7 +1295,7 @@ export class MetadataService {
         if (parsed.source === 'tpdb' && this.tpdb.isConfigured) {
           const [performer, scenes] = await Promise.all([
             this.tpdb.getPerformer(parsed.rawId),
-            this.tpdb.listScenes({ performerId: parsed.rawId, perPage: 60 }).catch(() => []),
+            this.tpdb.listScenes({ performerId: parsed.rawId, perPage: 25 }).catch(() => []),
           ]);
           const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return performer ? performerToMetaDetail(performer, filtered) : null;
@@ -1312,11 +1312,13 @@ export class MetadataService {
 
       if (parsed.kind === 'site') {
         if (parsed.source === 'tpdb' && this.tpdb.isConfigured) {
-          const [site, scenes] = await Promise.all([
+          const [site, scenes, movies] = await Promise.all([
             this.tpdb.getSite(parsed.rawId),
-            this.tpdb.listScenes({ siteId: parsed.rawId, perPage: 60 }).catch(() => []),
+            this.tpdb.listScenes({ siteId: parsed.rawId, perPage: 25 }).catch(() => []),
+            this.tpdb.listMovies({ siteId: parsed.rawId, perPage: 25 }).catch(() => []),
           ]);
-          const filtered = scenes.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
+          const combined = dedupeMediaItems([...scenes, ...movies]);
+          const filtered = combined.filter((s) => isAllowedMediaItem(s, filter, DETAIL_FILTER_OPTS));
           return site ? siteToMetaDetail(site, filtered) : null;
         }
         if (parsed.source === 'stash' && this.stash.isConfigured) {
