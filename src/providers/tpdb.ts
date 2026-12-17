@@ -200,19 +200,31 @@ export class TpdbClient {
     }
   }
 
+  async resolveSiteNumericId(idOrUuid: string): Promise<string | undefined> {
+    if (/^\d+$/.test(idOrUuid)) return idOrUuid;
+    try {
+      const data = await this.request<{ data?: TpdbSiteRaw }>(
+        `/sites/${encodeURIComponent(idOrUuid)}`
+      );
+      if (data.data?.id !== undefined) return String(data.data.id);
+    } catch {
+      // Ignore
+    }
+    return undefined;
+  }
+
   async listMovies(opts: {
     page?: number;
     perPage?: number;
     q?: string;
     siteId?: string;
-    orderBy?: string;
   } = {}): Promise<NormalizedMediaItem[]> {
+    const numericSiteId = opts.siteId ? await this.resolveSiteNumericId(opts.siteId) : undefined;
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/movies', {
       page: opts.page ?? 1,
       per_page: opts.perPage ?? 25,
       q: opts.q,
-      site_id: opts.siteId,
-      orderBy: opts.orderBy ?? 'date',
+      site_id: numericSiteId,
     });
     return (data.data || []).map((item) => normalizeMediaItem(item, 'movie'));
   }
