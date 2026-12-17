@@ -265,7 +265,7 @@ export async function handleStream(
     ? (() => {
         const noSingleScenes = allResults.filter((r) => !SINGLE_SCENE_REGEX.test(r.title));
         const fullSized = noSingleScenes.filter(
-          (r) => r.sizeBytes === 0 || r.sizeBytes >= 1.2 * 1024 ** 3
+          (r) => r.sizeBytes === 0 || r.sizeBytes >= 400 * 1024 ** 2
         );
         return fullSized.length > 0 ? fullSized : noSingleScenes;
       })()

@@ -1,9 +1,15 @@
 import { TorBoxClient } from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
+import { searchNewznab } from '../indexers/newznab';
 import { buildSearchQueryWaves } from '../indexers/queryBuilder';
 import { searchKnaben } from '../indexers/torrents';
 import { isAllowedMediaItem } from '../providers/filters';
-import { buildAddonId, mediaItemToMetaPreview } from '../providers/metadata';
+import {
+  buildAddonId,
+  frameMoviePosterUrl,
+  mediaItemToMetaPreview,
+  normalizeMovieTitleKey,
+} from '../providers/metadata';
 import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
@@ -22,6 +28,10 @@ export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
 ] as const;
 
+const FAVORITE_STUDIO_NAMES = new Set(FAVORITE_MOVIE_STUDIOS.map((s) => s.name.toLowerCase()));
+const FAVORITE_STUDIO_IDS = new Set<string>(
+  FAVORITE_MOVIE_STUDIOS.flatMap((s) => [s.uuid, s.numericId])
+);
 const INHERENTLY_MATURE_STUDIO_NAMES = new Set(
   FAVORITE_MOVIE_STUDIOS.filter((s) => s.inherentlyMature).map((s) => s.name.toLowerCase())
 );
@@ -32,7 +42,9 @@ const INHERENTLY_MATURE_STUDIO_IDS = new Set<string>(
 const MOVIES_LIBRARY_KEY = 'verified_movies_v1';
 const MAX_VERIFIED_MOVIES = 400;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
-const MIN_FULL_MOVIE_BYTES = 1.2 * 1024 ** 3; // 1.2 GB floor to exclude short single-scene clips
+const MIN_FULL_MOVIE_BYTES = 400 * 1024 ** 2; // 400 MB floor (blocks single-scene clips via title regex + size)
+const MAX_DAILY_MOVIE_CACHE = 10;
+const STALLED_CACHE_MS = 45 * 60 * 1000;
 const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
 
 const NON_MATURE_YOUTH_REGEX =
@@ -40,6 +52,12 @@ const NON_MATURE_YOUTH_REGEX =
 
 const MATURE_SIGNAL_REGEX =
   /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx)\b/i;
+
+export function isFavoriteMovieStudio(item: NormalizedMediaItem): boolean {
+  const siteId = (item.site?.id || '').toLowerCase();
+  const siteName = (item.site?.name || '').toLowerCase();
+  return FAVORITE_STUDIO_IDS.has(siteId) || FAVORITE_STUDIO_NAMES.has(siteName);
+}
 
 /**
  * Strict mature/MILF/older filter for Full Movies.
@@ -125,7 +143,6 @@ export function buildMovieHarvestSources(profile: TasteProfile): MovieHarvestSou
     sources.push({ key: `q:${clean}`, label: `Tag: ${clean}`, q: clean });
   };
 
-  // Prioritize the user's top watched/liked scene tags (paired with "mature"/"milf" if not already mature)
   const topSceneTags = Object.entries(profile.tagWeights || {})
     .sort((a, b) => b[1] - a[1])
     .map(([tag]) => tag.trim())
@@ -159,13 +176,31 @@ export interface VerifiedMovieRecord {
   id: string;
   preview: MetaPreview;
   date?: string;
+  studioName?: string;
+  isFavoriteStudio?: boolean;
+  tags?: string[];
   streamSource: 'easynews' | 'torbox';
   verifiedAt: number;
+}
+
+export interface PendingMovieCacheRecord {
+  id: string;
+  preview: MetaPreview;
+  date?: string;
+  studioName?: string;
+  isFavoriteStudio?: boolean;
+  tags?: string[];
+  protocol: 'torrent' | 'usenet';
+  externalId: string;
+  queuedAt: number;
 }
 
 export interface VerifiedMoviesLibrary {
   movies: VerifiedMovieRecord[];
   rejectedIds: Record<string, number>;
+  pendingCache: PendingMovieCacheRecord[];
+  dailyCacheCount: number;
+  dailyCacheDate: string;
   nextPage: number;
   sourceIndex: number;
   sourcePages: Record<string, number>;
@@ -173,7 +208,51 @@ export interface VerifiedMoviesLibrary {
 }
 
 export function emptyVerifiedMoviesLibrary(): VerifiedMoviesLibrary {
-  return { movies: [], rejectedIds: {}, nextPage: 1, sourceIndex: 0, sourcePages: {}, updatedAt: 0 };
+  return {
+    movies: [],
+    rejectedIds: {},
+    pendingCache: [],
+    dailyCacheCount: 0,
+    dailyCacheDate: '',
+    nextPage: 1,
+    sourceIndex: 0,
+    sourcePages: {},
+    updatedAt: 0,
+  };
+}
+
+/**
+ * Normalizes a movie preview so older KV entries get framed 2:3 vertical DVD box covers.
+ */
+function normalizeStoredMoviePreview(preview: MetaPreview): MetaPreview {
+  return {
+    ...preview,
+    type: 'movie',
+    posterShape: 'poster',
+    poster: preview.poster ? frameMoviePosterUrl(preview.poster) : undefined,
+  };
+}
+
+/**
+ * Deduplicates VerifiedMovieRecords by normalized title, keeping the newest release date.
+ */
+export function dedupeMovieRecords(records: VerifiedMovieRecord[]): VerifiedMovieRecord[] {
+  const byTitle = new Map<string, VerifiedMovieRecord>();
+  for (const rec of records) {
+    if (!rec.preview.poster) continue;
+    const key = normalizeMovieTitleKey(rec.preview.name) || rec.id;
+    const existing = byTitle.get(key);
+    if (!existing) {
+      byTitle.set(key, rec);
+      continue;
+    }
+    const existingDate = existing.date || '';
+    const nextDate = rec.date || '';
+    if (nextDate > existingDate) {
+      byTitle.set(key, rec);
+    }
+  }
+  return Array.from(byTitle.values());
 }
 
 export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMoviesLibrary> {
@@ -181,9 +260,20 @@ export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMovi
   try {
     const raw = (await kv.get(MOVIES_LIBRARY_KEY, 'json')) as Partial<VerifiedMoviesLibrary> | null;
     if (!raw || typeof raw !== 'object') return emptyVerifiedMoviesLibrary();
+    const movies = Array.isArray(raw.movies)
+      ? raw.movies
+          .filter((m) => Boolean(m?.preview?.poster))
+          .map((m) => ({
+            ...m,
+            preview: normalizeStoredMoviePreview(m.preview),
+          }))
+      : [];
     return {
-      movies: Array.isArray(raw.movies) ? raw.movies : [],
+      movies: dedupeMovieRecords(movies),
       rejectedIds: raw.rejectedIds && typeof raw.rejectedIds === 'object' ? raw.rejectedIds : {},
+      pendingCache: Array.isArray(raw.pendingCache) ? raw.pendingCache : [],
+      dailyCacheCount: typeof raw.dailyCacheCount === 'number' ? raw.dailyCacheCount : 0,
+      dailyCacheDate: typeof raw.dailyCacheDate === 'string' ? raw.dailyCacheDate : '',
       nextPage: typeof raw.nextPage === 'number' && raw.nextPage >= 1 ? raw.nextPage : 1,
       sourceIndex: typeof raw.sourceIndex === 'number' && raw.sourceIndex >= 0 ? raw.sourceIndex : 0,
       sourcePages: raw.sourcePages && typeof raw.sourcePages === 'object' ? raw.sourcePages : {},
@@ -200,6 +290,7 @@ export async function saveVerifiedMovies(
 ): Promise<void> {
   if (!kv) return;
   try {
+    lib.movies = dedupeMovieRecords(lib.movies).slice(0, MAX_VERIFIED_MOVIES);
     lib.updatedAt = Date.now();
     await kv.put(MOVIES_LIBRARY_KEY, JSON.stringify(lib));
   } catch {
@@ -207,6 +298,7 @@ export async function saveVerifiedMovies(
   }
 }
 
+/** Row 1: Endless Full Movies (30-second rotating shuffle across all verified mature Full Movies). */
 export function selectVerifiedMovies(
   lib: VerifiedMoviesLibrary,
   page = 1,
@@ -218,10 +310,115 @@ export function selectVerifiedMovies(
   return shuffled.slice(start, start + pageSize).map((m) => m.preview);
 }
 
+/** Row 2: Latest from My 6 Studios (newest release date first). */
+export function selectLatestStudioMovies(
+  lib: VerifiedMoviesLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const fromFavStudios = lib.movies.filter((m) => {
+    if (m.isFavoriteStudio) return true;
+    const studioLower = (m.studioName || '').toLowerCase();
+    if (studioLower && FAVORITE_STUDIO_NAMES.has(studioLower)) return true;
+    const descLower = (m.preview.description || '').toLowerCase();
+    return Array.from(FAVORITE_STUDIO_NAMES).some((name) => descLower.includes(name));
+  });
+  const pool = fromFavStudios.length > 0 ? fromFavStudios : lib.movies;
+  const sorted = [...pool].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const start = (page - 1) * pageSize;
+  return sorted.slice(start, start + pageSize).map((m) => m.preview);
+}
+
+/** Row 3: Tag-Matched Movies (boosts verified mature movies that overlap with watched scene tags). */
+export function selectTagMatchedMovies(
+  lib: VerifiedMoviesLibrary,
+  profile: TasteProfile,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  if (lib.movies.length === 0) return [];
+  const tagWeights = new Map<string, number>(
+    Object.entries(profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
+  );
+  const scored = lib.movies.map((m, idx) => {
+    const tags = [...(m.tags || []), ...(m.preview.genres || [])];
+    let score = 0;
+    for (const t of tags) {
+      const w = tagWeights.get(t.toLowerCase());
+      if (w) score += w * 3;
+    }
+    const text = `${m.preview.name} ${m.preview.description || ''}`.toLowerCase();
+    for (const [tagKey, weight] of tagWeights.entries()) {
+      if (tagKey.length >= 4 && text.includes(tagKey)) {
+        score += weight;
+      }
+    }
+    // Slight deterministic jitter per 30s window among equal-score items
+    const tie = ((idx * 31 + Math.floor(Date.now() / 30_000)) % 7) * 0.01;
+    return { m, score: score + tie };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  const start = (page - 1) * pageSize;
+  return scored.slice(start, start + pageSize).map((s) => s.m.preview);
+}
+
+/** Row 4: Throwback Movies (2008–2018 mature classics, rotating shuffle). */
+export function selectThrowbackMovies(
+  lib: VerifiedMoviesLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const classics = lib.movies.filter((m) => {
+    const year = m.date ? Number.parseInt(m.date.slice(0, 4), 10) : 0;
+    return year >= 2008 && year <= 2018;
+  });
+  if (classics.length === 0) return [];
+  const shuffled = rotateShuffle(classics, 30_000, 211);
+  const start = (page - 1) * pageSize;
+  return shuffled.slice(start, start + pageSize).map((m) => m.preview);
+}
+
+/** Discover → Movies genre & studio filter over verified KV movies. */
+export function selectMoviesByGenre(
+  lib: VerifiedMoviesLibrary,
+  genre: string,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const g = genre.trim().toLowerCase();
+  if (!g) return selectVerifiedMovies(lib, page, pageSize);
+
+  const isStudioFilter = g.startsWith('studio:');
+  const needle = isStudioFilter ? g.replace(/^studio:\s*/, '').trim() : g;
+
+  const matched = lib.movies.filter((m) => {
+    if (isStudioFilter) {
+      const studio = (m.studioName || '').toLowerCase();
+      const desc = (m.preview.description || '').toLowerCase();
+      return studio.includes(needle) || desc.includes(needle);
+    }
+    const hay = [
+      m.preview.name,
+      m.preview.description || '',
+      ...(m.tags || []),
+      ...(m.preview.genres || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(needle);
+  });
+
+  const shuffled = rotateShuffle(matched, 30_000, 307);
+  const start = (page - 1) * pageSize;
+  return shuffled.slice(start, start + pageSize).map((m) => m.preview);
+}
+
 export interface MovieHarvestResult {
   added: number;
   rejected: number;
   probed: number;
+  promoted: number;
+  queuedForCache: number;
   totalVerified: number;
   nextPage: number;
   sourcesChecked?: string[];
@@ -231,7 +428,8 @@ export interface MovieHarvestResult {
 
 /**
  * Background harvester for Full DVD Movies (6 favorite mature studios + tag-matched similar
- * mature movies on ThePornDB -> verified instant-playable on Easynews LAX / TorBox).
+ * mature movies on ThePornDB -> verified instant-playable on Easynews LAX / TorBox,
+ * plus quiet up-to-10/day TorBox auto-caching for uncached favorite-studio movies).
  */
 export async function runMovieHarvest(
   config: ResolvedConfig,
@@ -253,6 +451,8 @@ export async function runMovieHarvest(
       added: 0,
       rejected: 0,
       probed: 0,
+      promoted: 0,
+      queuedForCache: 0,
       totalVerified: lib.movies.length,
       nextPage: lib.nextPage,
       error: !tpdb.isConfigured ? 'tpdb_unconfigured' : 'missing_kv_or_providers',
@@ -260,24 +460,76 @@ export async function runMovieHarvest(
   }
 
   const now = Date.now();
+  const todayStr = new Date(now).toISOString().slice(0, 10);
+  if (lib.dailyCacheDate !== todayStr) {
+    lib.dailyCacheDate = todayStr;
+    lib.dailyCacheCount = 0;
+  }
+
   const cleanRejected: Record<string, number> = {};
   for (const [id, ts] of Object.entries(lib.rejectedIds)) {
     if (now - ts < REJECT_TTL_MS) cleanRejected[id] = ts;
   }
   lib.rejectedIds = cleanRejected;
 
+  // Step 0: Promote completed pending auto-cached Full Movies from TorBox into verified KV
+  let promoted = 0;
+  const newlyVerified: VerifiedMovieRecord[] = [];
+  if (useTorbox && lib.pendingCache.length > 0) {
+    const [usenetList, torrentList] = await Promise.all([
+      torbox.getUsenetList(true).catch(() => []),
+      torbox.getTorrentList(true).catch(() => []),
+    ]);
+    const usenetById = new Map(usenetList.map((u) => [String(u.id), u]));
+    const torrentById = new Map(torrentList.map((t) => [String(t.id), t]));
+    const stillPending: PendingMovieCacheRecord[] = [];
+
+    for (const p of lib.pendingCache) {
+      const item =
+        p.protocol === 'usenet' ? usenetById.get(p.externalId) : torrentById.get(p.externalId);
+      const isReady = Boolean(
+        item && (item.download_finished || item.cached || (item.progress ?? 0) >= 1)
+      );
+      if (isReady) {
+        newlyVerified.push({
+          id: p.id,
+          preview: normalizeStoredMoviePreview(p.preview),
+          date: p.date,
+          studioName: p.studioName,
+          isFavoriteStudio: p.isFavoriteStudio,
+          tags: p.tags,
+          streamSource: 'torbox',
+          verifiedAt: now,
+        });
+        promoted++;
+      } else if (now - p.queuedAt < STALLED_CACHE_MS) {
+        stillPending.push(p);
+      } else {
+        lib.rejectedIds[p.id] = now;
+      }
+    }
+    lib.pendingCache = stillPending;
+  }
+
   const sources: MovieHarvestSource[] = opts.siteId
     ? [{ key: `site:${opts.siteId}`, label: opts.siteId, siteId: opts.siteId }]
     : buildMovieHarvestSources(profile);
 
-  const existingIds = new Set(lib.movies.map((m) => m.id));
+  const existingIds = new Set([
+    ...lib.movies.map((m) => m.id),
+    ...lib.pendingCache.map((p) => p.id),
+    ...newlyVerified.map((m) => m.id),
+  ]);
+  const existingTitles = new Set(
+    lib.movies.map((m) => normalizeMovieTitleKey(m.preview.name)).filter(Boolean)
+  );
+
   const toProbe: Array<{ item: NormalizedMediaItem; addonId: string; queries: string[] }> = [];
   let sourceIdx = lib.sourceIndex % Math.max(1, sources.length);
   let rawFetched = 0;
   let lastError: string | undefined;
   const sourcesChecked: string[] = [];
 
-  // Pull up to 4 sources per harvest pass so every run mixes studios + tag-matched movies
   const maxHops = Math.min(4, sources.length);
   const perSourceCap = Math.max(3, Math.ceil(maxProbes / 2));
 
@@ -305,16 +557,22 @@ export async function runMovieHarvest(
     let pickedFromSource = 0;
     for (const item of rawPage) {
       if (toProbe.length >= maxProbes || pickedFromSource >= perSourceCap) break;
+      // Strict cover poster requirement: skip movies without a real poster image
+      if (!item.poster || !/^https?:\/\//i.test(item.poster)) continue;
       if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2008 })) continue;
       if (!isMatureFullMovie(item)) continue;
+
       const addonId = buildAddonId(item.source, item.kind, item.id);
+      const titleKey = normalizeMovieTitleKey(item.title);
       if (existingIds.has(addonId) || lib.rejectedIds[addonId]) continue;
+      if (titleKey && existingTitles.has(titleKey)) continue;
 
       const { wave1, wave2 } = buildSearchQueryWaves(item);
       const queries = [...wave1, ...wave2].slice(0, 2);
       if (queries.length === 0) continue;
 
       existingIds.add(addonId);
+      if (titleKey) existingTitles.add(titleKey);
       toProbe.push({ item, addonId, queries });
       pickedFromSource++;
     }
@@ -328,7 +586,7 @@ export async function runMovieHarvest(
 
   let added = 0;
   let rejected = 0;
-  const newlyVerified: VerifiedMovieRecord[] = [];
+  let queuedForCache = 0;
   const easynewsMisses: typeof toProbe = [];
 
   if (useEasynews && toProbe.length > 0) {
@@ -369,6 +627,9 @@ export async function runMovieHarvest(
             id: entry.addonId,
             preview: mediaItemToMetaPreview(entry.item),
             date: entry.item.date,
+            studioName: entry.item.site?.name,
+            isFavoriteStudio: isFavoriteMovieStudio(entry.item),
+            tags: entry.item.tags,
             streamSource: 'easynews',
             verifiedAt: now,
           });
@@ -382,7 +643,7 @@ export async function runMovieHarvest(
     easynewsMisses.push(...toProbe);
   }
 
-  // Wave B: Check Knaben + batched TorBox cache for Easynews misses
+  // Wave B: Check Knaben + batched TorBox cache for Easynews misses, and quietly auto-cache up to 10/day for favorite studios
   if (useTorbox && easynewsMisses.length > 0) {
     const targets = easynewsMisses.slice(0, 6);
     const rest = easynewsMisses.slice(6);
@@ -390,10 +651,9 @@ export async function runMovieHarvest(
     const torrentLists = await Promise.all(
       targets.map(async (entry) => {
         const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
-        const validHashes = hits
-          .filter((h) => isFullMovieCandidate(h) && h.infoHash)
-          .map((h) => h.infoHash!.toLowerCase());
-        return { entry, validHashes };
+        const validHits = hits.filter((h) => isFullMovieCandidate(h) && h.infoHash);
+        const validHashes = validHits.map((h) => h.infoHash!.toLowerCase());
+        return { entry, validHits, validHashes };
       })
     );
 
@@ -403,16 +663,85 @@ export async function runMovieHarvest(
         ? await torbox.checkTorrentCached(allHashes).catch(() => new Set<string>())
         : new Set<string>();
 
-    for (const { entry, validHashes } of torrentLists) {
+    for (const { entry, validHits, validHashes } of torrentLists) {
       if (validHashes.some((h) => cachedHashes.has(h))) {
         newlyVerified.push({
           id: entry.addonId,
           preview: mediaItemToMetaPreview(entry.item),
           date: entry.item.date,
+          studioName: entry.item.site?.name,
+          isFavoriteStudio: isFavoriteMovieStudio(entry.item),
+          tags: entry.item.tags,
           streamSource: 'torbox',
           verifiedAt: now,
         });
         added++;
+      } else if (
+        isFavoriteMovieStudio(entry.item) &&
+        lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
+        queuedForCache < 2
+      ) {
+        // Quietly auto-cache rare uncached favorite-studio movie into TorBox (torrent or NZB)
+        let queued = false;
+        const bestTorrent = validHits.find((h) => h.magnetUrl && (h.seeders ?? 0) >= 1);
+        if (bestTorrent?.magnetUrl) {
+          const torboxId = await torbox
+            .createTorrent(bestTorrent.magnetUrl)
+            .catch(() => 0);
+          if (torboxId) {
+            lib.pendingCache.push({
+              id: entry.addonId,
+              preview: mediaItemToMetaPreview(entry.item),
+              date: entry.item.date,
+              studioName: entry.item.site?.name,
+              isFavoriteStudio: true,
+              tags: entry.item.tags,
+              protocol: 'torrent',
+              externalId: String(torboxId),
+              queuedAt: now,
+            });
+            lib.dailyCacheCount++;
+            queuedForCache++;
+            queued = true;
+          }
+        }
+        if (!queued && config.nzbfinderApiKey) {
+          const nzbHits = await searchNewznab(
+            {
+              name: 'NZBFinder',
+              baseUrl: config.nzbfinderUrl,
+              apiKey: config.nzbfinderApiKey,
+            },
+            entry.queries[0],
+            entry.item
+          ).catch(() => []);
+          const bestNzb = nzbHits.find((h) => isFullMovieCandidate(h) && h.downloadUrl);
+          if (bestNzb?.downloadUrl) {
+            const torboxId = await torbox
+              .createUsenetDownload(bestNzb.downloadUrl, bestNzb.title)
+              .catch(() => 0);
+            if (torboxId) {
+              lib.pendingCache.push({
+                id: entry.addonId,
+                preview: mediaItemToMetaPreview(entry.item),
+                date: entry.item.date,
+                studioName: entry.item.site?.name,
+                isFavoriteStudio: true,
+                tags: entry.item.tags,
+                protocol: 'usenet',
+                externalId: String(torboxId),
+                queuedAt: now,
+              });
+              lib.dailyCacheCount++;
+              queuedForCache++;
+              queued = true;
+            }
+          }
+        }
+        if (!queued) {
+          lib.rejectedIds[entry.addonId] = now;
+          rejected++;
+        }
       } else {
         lib.rejectedIds[entry.addonId] = now;
         rejected++;
@@ -429,15 +758,7 @@ export async function runMovieHarvest(
     }
   }
 
-  const seen = new Set<string>();
-  const merged: VerifiedMovieRecord[] = [];
-  for (const m of [...newlyVerified, ...lib.movies]) {
-    if (!seen.has(m.id)) {
-      seen.add(m.id);
-      merged.push(m);
-    }
-  }
-  lib.movies = merged.slice(0, MAX_VERIFIED_MOVIES);
+  lib.movies = dedupeMovieRecords([...newlyVerified, ...lib.movies]).slice(0, MAX_VERIFIED_MOVIES);
   lib.nextPage = page;
   await saveVerifiedMovies(kv, lib);
 
@@ -445,6 +766,8 @@ export async function runMovieHarvest(
     added,
     rejected,
     probed: toProbe.length,
+    promoted,
+    queuedForCache,
     totalVerified: lib.movies.length,
     nextPage: page,
     sourcesChecked,

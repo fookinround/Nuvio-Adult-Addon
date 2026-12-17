@@ -78,32 +78,47 @@ const POPULAR_TAGS = [
   'Public',
 ];
 
-const FAVORITE_SCENE_FILTERS = [
-  'All Favorites',
-  'Favorite Performers',
-  'Favorite Studios',
-  'Trending',
-  'MILF',
+const MOVIE_DISCOVER_FILTERS = [
   'Mature',
+  'MILF',
   'Cougar',
-  'Stepmom',
+  'Granny',
+  'Older Woman',
+  'Mom',
+  'Housewife',
   'Big Tits',
-  'POV',
+  'Natural Tits',
+  'Busty',
+  'BBW',
+  'Curvy',
+  'Hairy',
+  'Lingerie',
+  'Stockings',
   'Anal',
-  'Creampie',
   'Threesome',
-  'Amateur',
+  'Lesbian',
+  'Interracial',
+  'Studio: Score',
+  'Studio: Mature NL',
+  'Studio: Mature XXX',
+  'Studio: Older Women',
+  'Studio: Lacey Starr',
+  'Studio: Porn Mega Load',
 ];
 
 export function buildManifest(config: ResolvedConfig): Manifest {
   const catalogs: CatalogDefinition[] = [];
+  const hasFavs = config.catalogs.includes('favorites');
+  const hasScenes = config.catalogs.includes('scenes');
+  const hasMovies = config.catalogs.includes('movies') || hasScenes;
 
-  if (config.catalogs.includes('favorites')) {
+  // 1. Top Scene rows (wide 16:9 under Discover -> Series) + Favorite Performers right under Endless Shuffle
+  if (hasFavs) {
     catalogs.push(
       {
-        type: 'movie',
+        type: 'series',
         id: 'stash-endless-shuffle',
-        name: 'Endless Shuffle',
+        name: 'Endless Scenes',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -114,118 +129,20 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       },
       {
         type: 'series',
-        id: 'stash-fav-studios',
-        name: 'My Favorite Studios',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-recent-watched',
-        name: 'Recently Watched',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
         id: 'stash-niche-indie',
-        name: 'Niche & Indie Favorites',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-recommended',
-        name: 'Recommended For You',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-fav-scenes',
-        name: 'Latest from My Favorites',
-        extra: [
-          { name: 'genre', isRequired: false, options: FAVORITE_SCENE_FILTERS },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-performer-spotlight',
-        name: 'Performer Spotlight',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-hidden-gems',
-        name: 'Hidden Gems',
+        name: 'Niche & Indie Scenes',
         extra: [{ name: 'skip', isRequired: false }],
       }
     );
   }
 
-  if (config.catalogs.includes('scenes')) {
+  // 2. Curated Full Movies Hub (portrait 2:3 DVD covers under Discover -> Movies)
+  if (hasMovies) {
     catalogs.push(
       {
         type: 'movie',
-        id: 'stash-popular-scenes',
-        name: 'Most Popular Favorites',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-niche-spotlight',
-        name: 'Spotlight Niche',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-row-milf',
-        name: 'MILF & Mature',
-        extra: [
-          { name: 'genre', isRequired: false, options: ['MILF', 'Mature', 'Cougar', 'Stepmom', 'GILF'] },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-row-busty',
-        name: 'Busty & Curvy',
-        extra: [
-          { name: 'genre', isRequired: false, options: ['Big Tits', 'Natural Tits', 'Busty', 'Curvy'] },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-row-anal',
-        name: 'Anal & Creampie',
-        extra: [
-          { name: 'genre', isRequired: false, options: ['Anal', 'Creampie', 'Double Penetration', 'Group Sex'] },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-row-lesbian',
-        name: 'Threesomes & Group',
-        extra: [
-          { name: 'genre', isRequired: false, options: ['Threesome', 'Group Sex', 'Foursome', 'Lesbian'] },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'stash-throwbacks',
-        name: 'Throwback Gems (2012–2021)',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'stash-long-scenes',
-        name: 'Long Scenes (40+ Min)',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
         id: 'tpdb-movies',
-        name: 'Full Movies',
+        name: 'Endless Full Movies',
         extra: [
           { name: 'search', isRequired: false },
           { name: 'skip', isRequired: false },
@@ -233,6 +150,87 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       },
       {
         type: 'movie',
+        id: 'tpdb-movies-latest',
+        name: 'Latest from My 6 Studios',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'tpdb-movies-tags',
+        name: 'Tag-Matched Movies',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'movie',
+        id: 'tpdb-movies-throwbacks',
+        name: 'Throwback Movies (2008–2018)',
+        extra: [{ name: 'skip', isRequired: false }],
+      }
+    );
+  }
+
+  // 3. Remaining streamlined Scene rows + Recently Watched + Favorite Studios at bottom of Home
+  if (hasFavs) {
+    catalogs.push(
+      {
+        type: 'series',
+        id: 'stash-performer-spotlight',
+        name: 'Performer Spotlight',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-hidden-gems',
+        name: 'Hidden Gems',
+        extra: [{ name: 'skip', isRequired: false }],
+      }
+    );
+  }
+
+  if (hasScenes) {
+    catalogs.push({
+      type: 'series',
+      id: 'stash-throwbacks',
+      name: 'Throwback Scenes (2012–2021)',
+      extra: [{ name: 'skip', isRequired: false }],
+    });
+  }
+
+  if (hasFavs) {
+    catalogs.push(
+      {
+        type: 'series',
+        id: 'stash-recent-watched',
+        name: 'Recently Watched',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-fav-studios',
+        name: 'My Favorite Studios',
+        extra: [{ name: 'skip', isRequired: false }],
+      }
+    );
+  }
+
+  // 4. Discover-only catalogs (isRequired: true so they don't clutter Home)
+  if (hasMovies) {
+    catalogs.push({
+      type: 'movie',
+      id: 'tpdb-movies-discover',
+      name: 'Discover Full Movies',
+      extra: [
+        { name: 'search', isRequired: false },
+        { name: 'genre', isRequired: true, options: MOVIE_DISCOVER_FILTERS },
+        { name: 'skip', isRequired: false },
+      ],
+    });
+  }
+
+  if (hasScenes) {
+    catalogs.push(
+      {
+        type: 'series',
         id: 'tpdb-scenes',
         name: 'Adult Scenes',
         extra: [
@@ -242,9 +240,9 @@ export function buildManifest(config: ResolvedConfig): Manifest {
         ],
       },
       {
-        type: 'movie',
+        type: 'series',
         id: 'stash-tags',
-        name: 'Discover by Tag',
+        name: 'Discover Scenes by Tag',
         extra: [
           { name: 'search', isRequired: false },
           { name: 'genre', isRequired: true, options: POPULAR_TAGS },
@@ -260,7 +258,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       id: 'tpdb-studios',
       name: 'Adult Studios',
       extra: [
-        { name: 'search', isRequired: false },
+        { name: 'search', isRequired: true },
         { name: 'skip', isRequired: false },
       ],
     });
@@ -278,21 +276,9 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     });
   }
 
-  if (config.catalogs.includes('movies') && !config.catalogs.includes('scenes')) {
-    catalogs.push({
-      type: 'movie',
-      id: 'tpdb-movies',
-      name: 'Full Movies',
-      extra: [
-        { name: 'search', isRequired: false },
-        { name: 'skip', isRequired: false },
-      ],
-    });
-  }
-
   if (config.catalogs.includes('jav')) {
     catalogs.push({
-      type: 'movie',
+      type: 'series',
       id: 'tpdb-jav',
       name: 'JAV',
       extra: [
@@ -304,10 +290,10 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '2.1.0',
+    version: '2.2.0',
     name: config.addonName,
     description:
-      'Personal streaming library with StashDB Favorites sync, tag-based recommendations, watch history, and instant Easynews/TorBox/Real-Debrid playback.',
+      'Personal streaming library with wide 16:9 Scenes (Series), portrait 2:3 Mature Full Movies (Movies), StashDB Favorites sync, and instant TorBox/Easynews LAX/Real-Debrid playback.',
     types: ['movie', 'series'],
     idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:'],
     resources: [

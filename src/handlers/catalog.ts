@@ -16,7 +16,14 @@ import {
   selectTagFromLibrary,
   selectThrowbacksFromLibrary,
 } from '../utils/library';
-import { loadVerifiedMovies, selectVerifiedMovies } from '../utils/moviesLibrary';
+import {
+  loadVerifiedMovies,
+  selectLatestStudioMovies,
+  selectMoviesByGenre,
+  selectTagMatchedMovies,
+  selectThrowbackMovies,
+  selectVerifiedMovies,
+} from '../utils/moviesLibrary';
 import { loadTasteProfile } from '../utils/profile';
 
 export interface ParsedExtra {
@@ -37,6 +44,15 @@ export function parseExtraSegment(extraRaw?: string): ParsedExtra {
   };
 }
 
+/** Ensures Scene previews (including older cached KV records) carry type='series' and landscape framing. */
+function asSeriesScenePreviews(metas: MetaPreview[]): MetaPreview[] {
+  return metas.map((m) => ({
+    ...m,
+    type: 'series',
+    posterShape: 'landscape',
+  }));
+}
+
 export async function handleCatalog(
   config: ResolvedConfig,
   type: string,
@@ -48,59 +64,76 @@ export async function handleCatalog(
   const extra = parseExtraSegment(extraRaw);
   const page = Math.floor(extra.skip / HUB_PAGE_SIZE) + 1;
 
-  if (type === 'movie' && catalogId === 'stash-fav-scenes') {
+  // Accept both 'series' (v2.2.0+) and legacy 'movie' for Scene catalogs during manifest refresh
+  const isSceneType = type === 'series' || type === 'movie';
+
+  if (isSceneType && catalogId === 'stash-fav-scenes') {
     const metas = await metadata.listFavoriteScenes({ page, genre: extra.genre });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-recommended') {
+  if (isSceneType && catalogId === 'stash-recommended') {
     const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
     if (library.scenes.length >= 20) {
       const exclude = getRecentWatchedIds30d(profile);
       const metas = selectRecommendedFromLibrary(library, profile, exclude, page, HUB_PAGE_SIZE);
-      if (metas.length > 0) return { metas };
+      if (metas.length > 0) return { metas: asSeriesScenePreviews(metas) };
     }
     const metas = await metadata.listRecommendedScenes({ profile, page });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-endless-shuffle') {
+  if (isSceneType && catalogId === 'stash-endless-shuffle') {
     const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
     if (library.scenes.length > 0) {
-      return { metas: selectEndlessShuffleFromLibrary(library, profile, page, HUB_PAGE_SIZE) };
+      return {
+        metas: asSeriesScenePreviews(selectEndlessShuffleFromLibrary(library, profile, page, HUB_PAGE_SIZE)),
+      };
     }
     const metas = await metadata.listFavoritePopularScenes({ page });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-niche-indie') {
+  if (isSceneType && catalogId === 'stash-niche-indie') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectNicheIndieFromLibrary(library, page, HUB_PAGE_SIZE) };
+      return { metas: asSeriesScenePreviews(selectNicheIndieFromLibrary(library, page, HUB_PAGE_SIZE)) };
     }
     return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-performer-spotlight') {
+  if (isSceneType && catalogId === 'stash-performer-spotlight') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE) };
+      return {
+        metas: asSeriesScenePreviews(selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE)),
+      };
     }
     return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-hidden-gems') {
+  if (isSceneType && catalogId === 'stash-hidden-gems') {
     const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
     if (library.scenes.length > 0) {
-      return { metas: selectHiddenGemsFromLibrary(library, profile, page, HUB_PAGE_SIZE) };
+      return {
+        metas: asSeriesScenePreviews(selectHiddenGemsFromLibrary(library, profile, page, HUB_PAGE_SIZE)),
+      };
     }
     return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-recent-watched') {
+  if (isSceneType && catalogId === 'stash-recent-watched') {
     const profile = await loadTasteProfile(kv);
     const start = extra.skip;
-    const metas = profile.recentWatched.slice(start, start + HUB_PAGE_SIZE);
+    // Mixes both watched Scenes (series/landscape) and Full Movies (movie/poster)
+    const metas = profile.recentWatched.slice(start, start + HUB_PAGE_SIZE).map((item) => {
+      const isMovie = item.id.includes(':movie:');
+      return {
+        ...item,
+        type: isMovie ? ('movie' as const) : ('series' as const),
+        posterShape: isMovie ? ('poster' as const) : ('landscape' as const),
+      };
+    });
     return { metas };
   }
 
@@ -114,42 +147,42 @@ export async function handleCatalog(
     return { metas };
   }
 
-  if (type === 'movie' && catalogId === 'stash-popular-scenes') {
+  if (isSceneType && catalogId === 'stash-popular-scenes') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length >= 20) {
-      return { metas: selectPopularFromLibrary(library, page, HUB_PAGE_SIZE) };
+      return { metas: asSeriesScenePreviews(selectPopularFromLibrary(library, page, HUB_PAGE_SIZE)) };
     }
     const metas = await metadata.listFavoritePopularScenes({ page });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-niche-spotlight') {
+  if (isSceneType && catalogId === 'stash-niche-spotlight') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectDynamicNicheSpotlight(library, page, HUB_PAGE_SIZE) };
+      return { metas: asSeriesScenePreviews(selectDynamicNicheSpotlight(library, page, HUB_PAGE_SIZE)) };
     }
     const metas = await metadata.listScenesByTag({ tag: 'Creampie', page, favoritesOnly: true });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-throwbacks') {
+  if (isSceneType && catalogId === 'stash-throwbacks') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectThrowbacksFromLibrary(library, page, HUB_PAGE_SIZE) };
+      return { metas: asSeriesScenePreviews(selectThrowbacksFromLibrary(library, page, HUB_PAGE_SIZE)) };
     }
     return { metas: [] };
   }
 
-  if (type === 'movie' && catalogId === 'stash-long-scenes') {
+  if (isSceneType && catalogId === 'stash-long-scenes') {
     const library = await loadVerifiedLibrary(kv);
     if (library.scenes.length > 0) {
-      return { metas: selectLongScenesFromLibrary(library, page, HUB_PAGE_SIZE) };
+      return { metas: asSeriesScenePreviews(selectLongScenesFromLibrary(library, page, HUB_PAGE_SIZE)) };
     }
     return { metas: [] };
   }
 
   if (
-    type === 'movie' &&
+    isSceneType &&
     ['stash-row-milf', 'stash-row-busty', 'stash-row-anal', 'stash-row-lesbian'].includes(catalogId)
   ) {
     const defaultTag =
@@ -165,23 +198,24 @@ export async function handleCatalog(
     if (library.scenes.length >= 20) {
       const fromKv = selectTagFromLibrary(library, tag, page, HUB_PAGE_SIZE);
       if (fromKv.length >= 10 || page > 1) {
-        return { metas: fromKv };
+        return { metas: asSeriesScenePreviews(fromKv) };
       }
     }
     const metas = await metadata.listScenesByTag({ tag, page, favoritesOnly: true });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'tpdb-scenes') {
+  if (isSceneType && catalogId === 'tpdb-scenes') {
     const metas = await metadata.listScenes({ page, q: extra.search, genre: extra.genre });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
-  if (type === 'movie' && catalogId === 'stash-tags') {
+  if (isSceneType && catalogId === 'stash-tags') {
     const metas = await metadata.listScenesByTag({ tag: extra.search || extra.genre, page });
-    return { metas };
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
+  // ---- Full Movies Hub (portrait 2:3 DVD covers under Discover -> Movies) ----
   if (type === 'movie' && catalogId === 'tpdb-movies') {
     if (!extra.search) {
       const moviesLib = await loadVerifiedMovies(kv);
@@ -193,9 +227,45 @@ export async function handleCatalog(
     return { metas };
   }
 
-  if (type === 'movie' && catalogId === 'tpdb-jav') {
-    const metas = await metadata.listJav({ page, q: extra.search });
+  if (type === 'movie' && catalogId === 'tpdb-movies-latest') {
+    const moviesLib = await loadVerifiedMovies(kv);
+    if (moviesLib.movies.length > 0) {
+      return { metas: selectLatestStudioMovies(moviesLib, page, HUB_PAGE_SIZE) };
+    }
+    const metas = await metadata.listMovies({ page });
     return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'tpdb-movies-tags') {
+    const [moviesLib, profile] = await Promise.all([loadVerifiedMovies(kv), loadTasteProfile(kv)]);
+    if (moviesLib.movies.length > 0) {
+      return { metas: selectTagMatchedMovies(moviesLib, profile, page, HUB_PAGE_SIZE) };
+    }
+    const metas = await metadata.listMovies({ page, genre: 'Mature' });
+    return { metas };
+  }
+
+  if (type === 'movie' && catalogId === 'tpdb-movies-throwbacks') {
+    const moviesLib = await loadVerifiedMovies(kv);
+    const classics = selectThrowbackMovies(moviesLib, page, HUB_PAGE_SIZE);
+    return { metas: classics };
+  }
+
+  if (type === 'movie' && catalogId === 'tpdb-movies-discover') {
+    if (!extra.search && extra.genre) {
+      const moviesLib = await loadVerifiedMovies(kv);
+      const fromKv = selectMoviesByGenre(moviesLib, extra.genre, page, HUB_PAGE_SIZE);
+      if (fromKv.length >= 6 || page > 1) {
+        return { metas: fromKv };
+      }
+    }
+    const metas = await metadata.listMovies({ page, q: extra.search, genre: extra.genre });
+    return { metas };
+  }
+
+  if (isSceneType && catalogId === 'tpdb-jav') {
+    const metas = await metadata.listJav({ page, q: extra.search });
+    return { metas: asSeriesScenePreviews(metas) };
   }
 
   if (type === 'series' && catalogId === 'tpdb-performers') {

@@ -97,7 +97,7 @@ describe('buildMovieHarvestSources', () => {
 });
 
 describe('isFullMovieCandidate', () => {
-  it('rejects single-scene clips and small files under 1.2 GB', () => {
+  it('rejects single-scene clips and small files under 400 MB', () => {
     expect(
       isFullMovieCandidate({
         title: 'MILF Jugs 8 Scene 2 1080p',
@@ -114,17 +114,17 @@ describe('isFullMovieCandidate', () => {
         indexer: 'Easynews',
         protocol: 'easynews',
         resolution: '1080p',
-        sizeBytes: 500 * 1024 ** 2,
+        sizeBytes: 300 * 1024 ** 2,
         matchScore: 80,
       })
     ).toBe(false);
     expect(
       isFullMovieCandidate({
-        title: 'MILF Jugs 8 1080p',
+        title: 'MILF Jugs 8 720p',
         indexer: 'Easynews',
         protocol: 'easynews',
-        resolution: '1080p',
-        sizeBytes: 2.5 * 1024 ** 3,
+        resolution: '720p',
+        sizeBytes: 450 * 1024 ** 2,
         matchScore: 80,
       })
     ).toBe(true);

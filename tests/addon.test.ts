@@ -39,7 +39,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
 
     const manifest = (await authorized.json()) as {
       id: string;
-      catalogs: Array<{ id: string }>;
+      catalogs: Array<{ id: string; type: string }>;
       behaviorHints: { adult: boolean };
     };
     expect(manifest.id).toBe('com.nuvio.adult.addon');
@@ -47,27 +47,30 @@ describe('Nuvio Adult Addon HTTP routes', () => {
     expect(manifest.catalogs.map((c) => c.id)).toEqual([
       'stash-endless-shuffle',
       'stash-fav-performers',
-      'stash-fav-studios',
-      'stash-recent-watched',
       'stash-niche-indie',
-      'stash-recommended',
-      'stash-fav-scenes',
+      'tpdb-movies',
+      'tpdb-movies-latest',
+      'tpdb-movies-tags',
+      'tpdb-movies-throwbacks',
       'stash-performer-spotlight',
       'stash-hidden-gems',
-      'stash-popular-scenes',
-      'stash-niche-spotlight',
-      'stash-row-milf',
-      'stash-row-busty',
-      'stash-row-anal',
-      'stash-row-lesbian',
       'stash-throwbacks',
-      'stash-long-scenes',
-      'tpdb-movies',
+      'stash-recent-watched',
+      'stash-fav-studios',
+      'tpdb-movies-discover',
       'tpdb-scenes',
       'stash-tags',
       'tpdb-studios',
       'tpdb-performers',
     ]);
+    // Verify clean Discover split: Full Movies = movie, Scenes/Performers/Studios = series
+    for (const cat of manifest.catalogs) {
+      if (cat.id.startsWith('tpdb-movies')) {
+        expect(cat.type).toBe('movie');
+      } else {
+        expect(cat.type).toBe('series');
+      }
+    }
   });
 
   it('serves /configure HTML and /health status', async () => {

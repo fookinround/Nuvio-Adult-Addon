@@ -95,6 +95,29 @@ export function frameHeroBackdropUrl(imageUrl?: string): string | undefined {
   return `https://wsrv.nl/?url=${enc}&w=1600&h=640&fit=contain&cbg=000000&output=webp&q=85&default=${enc}`;
 }
 
+/**
+ * Formats any Full Movie cover into a crisp 2:3 vertical DVD box poster (500x750 WebP)
+ * using wsrv.nl attention-aware smart crop so square/wide covers look like true portrait posters.
+ */
+export function frameMoviePosterUrl(posterUrl?: string): string | undefined {
+  if (!posterUrl || !/^https?:\/\//i.test(posterUrl)) return undefined;
+  if (posterUrl.includes('wsrv.nl/')) return posterUrl;
+  const enc = encodeURIComponent(posterUrl);
+  return `https://wsrv.nl/?url=${enc}&w=500&h=750&fit=cover&a=attention&output=webp&q=85&default=${enc}`;
+}
+
+/**
+ * Normalizes a Full Movie title for deduplication (so duplicate TPDB editions of the same title
+ * never appear twice in a row).
+ */
+export function normalizeMovieTitleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/\b(vol\.?|volume|part|pt\.?)\s*/gi, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 function femaleOnlyPerformers(performers: NormalizedPerformer[]): NormalizedPerformer[] {
   const females = performers.filter((p) => !p.gender || isFemaleGender(p.gender));
   return females;
@@ -181,12 +204,13 @@ export function mediaItemToMetaPreview(item: NormalizedMediaItem): MetaPreview {
     formatRuntime(item.durationSeconds),
   ].filter(Boolean);
 
+  const isMovie = item.kind === 'movie';
   return {
     id: buildAddonId(item.source, item.kind, item.id),
-    type: 'movie',
+    type: isMovie ? 'movie' : 'series',
     name: title,
-    poster: item.poster,
-    posterShape: item.kind === 'movie' ? 'poster' : 'landscape',
+    poster: isMovie ? frameMoviePosterUrl(item.poster) : item.poster,
+    posterShape: isMovie ? 'poster' : 'landscape',
     background: frameHeroBackdropUrl(item.background || item.poster),
     description: summaryParts.join(' • ') || item.description,
     releaseInfo: item.date || undefined,
@@ -239,6 +263,7 @@ export function mediaItemToMetaDetail(item: NormalizedMediaItem): MetaDetail {
   }
   if (item.description) descParts.push(`\n${item.description}`);
 
+  const isMovie = item.kind === 'movie';
   return {
     ...preview,
     description: descParts.join(' • '),
@@ -247,6 +272,19 @@ export function mediaItemToMetaDetail(item: NormalizedMediaItem): MetaDetail {
     cast: females.map((p) => p.name),
     director: item.site?.name ? [item.site.name] : undefined,
     links,
+    videos: isMovie
+      ? undefined
+      : [
+          {
+            id: preview.id,
+            title: `Play Scene — ${preview.name}`,
+            season: 1,
+            episode: 1,
+            released: item.date ? `${item.date}T00:00:00.000Z` : undefined,
+            thumbnail: item.poster || item.background,
+            overview: preview.description,
+          },
+        ],
     app_extras: females.length
       ? {
           cast: females.map((p) => ({
@@ -983,44 +1021,78 @@ export class MetadataService {
     });
   }
 
-  async listMovies(opts: { page?: number; q?: string; siteId?: string }): Promise<MetaPreview[]> {
+  async listMovies(opts: { page?: number; q?: string; siteId?: string; genre?: string }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const SCORE_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
-    const effectiveSiteId = opts.q ? opts.siteId : opts.siteId ?? SCORE_SITE_ID;
-    const cacheKey = `v8:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${opts.q ?? ''}`;
-    const youthBlock =
-      /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes)|virgin|babysitter|stepdaughter|lil\s*sis|cheerleader)\b/i;
+    const STUDIO_GENRE_MAP: Record<string, { siteId: string; inherentlyMature: boolean }> = {
+      'studio: score': { siteId: '6485', inherentlyMature: false },
+      'studio: lacey starr': { siteId: '8188', inherentlyMature: true },
+      'studio: older women': { siteId: '4532', inherentlyMature: true },
+      'studio: mature xxx': { siteId: '7746', inherentlyMature: true },
+      'studio: porn mega load': { siteId: '2202', inherentlyMature: false },
+      'studio: mature nl': { siteId: '6100', inherentlyMature: true },
+    };
+
+    const genreKey = (opts.genre || '').trim().toLowerCase();
+    const studioMatch = genreKey ? STUDIO_GENRE_MAP[genreKey] : undefined;
+    const effectiveSiteId = studioMatch
+      ? studioMatch.siteId
+      : opts.q || opts.genre
+        ? opts.siteId
+        : opts.siteId ?? '6485';
+
     const matureSignal =
       /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|mom|moms|mommy|mother|housewife|housewives|granny|gilf|grandma|30\+|40\+|50\+|60\+|aunt|stepmom|wife|wives)\b/i;
+    const youthBlock =
+      /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes)|virgin|babysitter|stepdaughter|lil\s*sis|cheerleader)\b/i;
+
+    // For tag genres in Discover -> Movies, pair non-age tags with "mature" so results stay mature
+    const effectiveQuery = opts.q
+      ? opts.q
+      : studioMatch
+        ? undefined
+        : opts.genre
+          ? matureSignal.test(opts.genre)
+            ? opts.genre
+            : `mature ${opts.genre}`
+          : undefined;
+
+    const cacheKey = `v9:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${effectiveQuery ?? ''}:${genreKey}`;
     return withEdgeCache(cacheKey, 900, async () => {
       if (this.tpdb.isConfigured) {
         try {
           const items = await this.tpdb.listMovies({
             page: opts.page,
-            perPage: 50,
-            q: opts.q,
+            perPage: 25,
+            q: effectiveQuery,
             siteId: effectiveSiteId,
           });
+          const seenTitles = new Set<string>();
           const allowed = items
             .filter((item) => {
+              if (!item.poster || !/^https?:\/\//i.test(item.poster)) return false;
               if (!isAllowedMediaItem(item, filter, { minYear: 2008 })) return false;
               const text = [item.title, item.description || '', item.site?.name || '', ...(item.tags || [])].join(' ');
               if (youthBlock.test(text)) return false;
-              if (!opts.q && !matureSignal.test(text)) return false;
+              if (!opts.q && !studioMatch?.inherentlyMature && !matureSignal.test(text)) return false;
+              const titleKey = normalizeMovieTitleKey(item.title);
+              if (titleKey && seenTitles.has(titleKey)) return false;
+              if (titleKey) seenTitles.add(titleKey);
               return true;
             })
-            .slice(0, 30);
+            .slice(0, 25);
           if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
         } catch {
           // Fall through
         }
       }
 
-      const nzbMovies = await listIndexerMovies(this.config, { page: opts.page, q: opts.q });
-      const allowedNzb = nzbMovies
-        .filter((item) => isAllowedMediaItem(item, filter, { minYear: 2008 }))
-        .slice(0, 30);
-      if (allowedNzb.length > 0) return allowedNzb.map(mediaItemToMetaPreview);
+      if (opts.q) {
+        const nzbMovies = await listIndexerMovies(this.config, { page: opts.page, q: opts.q });
+        const allowedNzb = nzbMovies
+          .filter((item) => Boolean(item.poster) && isAllowedMediaItem(item, filter, { minYear: 2008 }))
+          .slice(0, 25);
+        if (allowedNzb.length > 0) return allowedNzb.map(mediaItemToMetaPreview);
+      }
 
       return [];
     });
