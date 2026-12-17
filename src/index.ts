@@ -153,8 +153,9 @@ function triggerMetaPrefetch(
   const isPlayable =
     decoded.includes(':scene:') || decoded.includes(':movie:') || decoded.includes(':jav:');
   if (!isPlayable) return;
+  const userIp = c.req.header('CF-Connecting-IP') || undefined;
   try {
-    c.executionCtx.waitUntil(prefetchStreamsForScene(config, rawId, c.env.ADDON_PREFS));
+    c.executionCtx.waitUntil(prefetchStreamsForScene(config, rawId, c.env.ADDON_PREFS, userIp));
   } catch {
     // In unit tests without Cloudflare ExecutionContext, ignore
   }
@@ -194,9 +195,11 @@ app.get('/stream/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const origin = new URL(c.req.url).origin;
+  const userIp = c.req.header('CF-Connecting-IP') || undefined;
   const res = await handleStream(auth.config, c.req.param('id'), origin, '', {
     kv: c.env.ADDON_PREFS,
     waitUntil: getSafeWaitUntil(c),
+    userIp,
   });
   return c.json(res);
 });
@@ -205,9 +208,11 @@ app.get('/:config/stream/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const origin = new URL(c.req.url).origin;
+  const userIp = c.req.header('CF-Connecting-IP') || undefined;
   const res = await handleStream(auth.config, c.req.param('id'), origin, auth.prefix, {
     kv: c.env.ADDON_PREFS,
     waitUntil: getSafeWaitUntil(c),
+    userIp,
   });
   return c.json(res);
 });
@@ -236,12 +241,14 @@ async function serveResolve(c: Context<{ Bindings: Env }>, rawConfigSegment?: st
 
   const existingIdParam = c.req.query('id');
   const hopParam = c.req.query('hop');
+  const userIp = c.req.header('CF-Connecting-IP') || undefined;
 
   const result = await handleResolve({
     config: auth.config,
     protocol: c.req.param('protocol') ?? '',
     token: c.req.param('token') ?? '',
     requestUrl: c.req.url,
+    userIp,
     existingId: existingIdParam || undefined,
     hop: hopParam ? Number.parseInt(hopParam, 10) || 0 : 0,
   });

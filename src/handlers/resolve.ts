@@ -54,7 +54,8 @@ async function writeResolvedUrlCache(key: string, cdnUrl: string): Promise<void>
  */
 export async function preResolveTorboxStream(
   config: ResolvedConfig,
-  payload: ResolveTokenPayload
+  payload: ResolveTokenPayload,
+  userIp?: string
 ): Promise<void> {
   try {
     if (payload.protocol !== 'torrent' && payload.protocol !== 'usenet') return;
@@ -95,8 +96,8 @@ export async function preResolveTorboxStream(
 
     const cdnUrl =
       payload.protocol === 'usenet'
-        ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id)
-        : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id);
+        ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id, userIp)
+        : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id, userIp);
     if (cdnUrl) {
       await writeResolvedUrlCache(cacheKey, cdnUrl);
     }
@@ -117,6 +118,7 @@ export async function handleResolve(opts: {
   protocol: string;
   token: string;
   requestUrl: string;
+  userIp?: string;
   existingId?: string;
   hop?: number;
   pollDelayMs?: number;
@@ -259,8 +261,8 @@ export async function handleResolve(opts: {
         if (videoFile) {
           const cdnUrl =
             protocol === 'usenet'
-              ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id)
-              : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id);
+              ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id, opts.userIp)
+              : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id, opts.userIp);
           await writeResolvedUrlCache(cacheKey, cdnUrl);
           return { status: 302, redirectUrl: cdnUrl, payload };
         }

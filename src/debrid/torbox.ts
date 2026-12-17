@@ -165,11 +165,16 @@ export class TorBoxClient {
     return Array.isArray(json.data) ? json.data : [];
   }
 
-  async requestUsenetDownloadLink(usenetId: number, fileId: number): Promise<string> {
+  async requestUsenetDownloadLink(
+    usenetId: number,
+    fileId: number,
+    userIp?: string
+  ): Promise<string> {
     const url = new URL(`${this.baseUrl}/usenet/requestdl`);
     url.searchParams.set('token', this.apiKey);
     url.searchParams.set('usenet_id', String(usenetId));
     url.searchParams.set('file_id', String(fileId));
+    if (userIp) url.searchParams.set('user_ip', userIp);
 
     const res = await fetch(url.toString(), { headers: this.authHeaders() });
     if (!res.ok) {
@@ -211,11 +216,16 @@ export class TorBoxClient {
     return Array.isArray(json.data) ? json.data : [];
   }
 
-  async requestTorrentDownloadLink(torrentId: number, fileId: number): Promise<string> {
+  async requestTorrentDownloadLink(
+    torrentId: number,
+    fileId: number,
+    userIp?: string
+  ): Promise<string> {
     const url = new URL(`${this.baseUrl}/torrents/requestdl`);
     url.searchParams.set('token', this.apiKey);
     url.searchParams.set('torrent_id', String(torrentId));
     url.searchParams.set('file_id', String(fileId));
+    if (userIp) url.searchParams.set('user_ip', userIp);
 
     const res = await fetch(url.toString(), { headers: this.authHeaders() });
     if (!res.ok) {

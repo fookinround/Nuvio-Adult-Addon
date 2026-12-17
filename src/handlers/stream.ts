@@ -208,7 +208,8 @@ async function annotateTorboxCacheStatus(
 export async function prefetchStreamsForScene(
   config: ResolvedConfig,
   rawId: string,
-  _kv?: KVNamespace
+  _kv?: KVNamespace,
+  userIp?: string
 ): Promise<void> {
   try {
     const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
@@ -224,20 +225,24 @@ export async function prefetchStreamsForScene(
       await annotateTorboxCacheStatus(config, results);
       await writeEdgeSearchCache(id, results);
 
-      // Background pre-resolve #1 TorBox Cached stream's direct CDN URL
+      // Background pre-resolve #1 TorBox Cached stream's direct CDN URL (using user's real IP for nearest CDN!)
       const ranked = rankAndFilterResults(results, config);
       const topCached = ranked.find(
         (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
       );
       if (topCached) {
-        await preResolveTorboxStream(config, {
-          protocol: topCached.protocol as 'torrent' | 'usenet',
-          sceneId: id,
-          url: topCached.downloadUrl,
-          magnet: topCached.magnetUrl,
-          title: topCached.title,
-          exp: Math.floor(Date.now() / 1000) + 3600,
-        });
+        await preResolveTorboxStream(
+          config,
+          {
+            protocol: topCached.protocol as 'torrent' | 'usenet',
+            sceneId: id,
+            url: topCached.downloadUrl,
+            magnet: topCached.magnetUrl,
+            title: topCached.title,
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          },
+          userIp
+        );
       }
     }
   } catch {
@@ -253,6 +258,7 @@ export async function handleStream(
   extra?: {
     kv?: KVNamespace;
     waitUntil?: (promise: Promise<unknown>) => void;
+    userIp?: string;
   }
 ): Promise<{ streams: Stream[] }> {
   const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
@@ -413,14 +419,18 @@ export async function handleStream(
   );
   if (firstTorboxCandidate && extra?.waitUntil) {
     extra.waitUntil(
-      preResolveTorboxStream(config, {
-        protocol: firstTorboxCandidate.protocol as 'torrent' | 'usenet',
-        sceneId: id,
-        url: firstTorboxCandidate.downloadUrl,
-        magnet: firstTorboxCandidate.magnetUrl,
-        title: firstTorboxCandidate.title,
-        exp,
-      })
+      preResolveTorboxStream(
+        config,
+        {
+          protocol: firstTorboxCandidate.protocol as 'torrent' | 'usenet',
+          sceneId: id,
+          url: firstTorboxCandidate.downloadUrl,
+          magnet: firstTorboxCandidate.magnetUrl,
+          title: firstTorboxCandidate.title,
+          exp,
+        },
+        extra.userIp
+      )
     );
   }
 
