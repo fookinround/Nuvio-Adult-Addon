@@ -148,9 +148,8 @@ async function searchAllProvidersForScene(
     return batches.flat();
   };
 
-  // Wave 1: Snappy 3.5s parallel search across Easynews + Knaben + TPB + NZBFinder + Treasure Maps
-  // (Always returns Easynews + TorBox + Real-Debrid together without stalling on slow HTML scrapers!)
-  const collected = await runWave(wave1.slice(0, 3), 3500, false);
+  // Wave 1: Fast 2.8s parallel search across Easynews + Knaben + TPB + NZBFinder + Treasure Maps
+  const collected = await runWave(wave1.slice(0, 3), 2800, false);
 
   const easynewsHits = collected.filter(
     (r) => r.protocol === 'easynews' && r.matchScore >= 45
@@ -159,9 +158,9 @@ async function searchAllProvidersForScene(
     (r) => r.protocol === 'torrent' && r.matchScore >= 45
   ).length;
 
-  // Wave 2: Only when Wave 1 finds sparse results — bump to 7s and include BitSearch/SolidTorrents + aliases
-  if (wave2.length > 0 && easynewsHits < 2 && torrentHits < 3) {
-    const wave2Timeout = easynewsHits === 0 && torrentHits === 0 ? 7500 : 5000;
+  // Wave 2: Only when Wave 1 finds sparse results — include BitSearch/SolidTorrents + aliases
+  if (wave2.length > 0 && easynewsHits < 1 && torrentHits < 2) {
+    const wave2Timeout = easynewsHits === 0 && torrentHits === 0 ? 5500 : 3800;
     const fallback = await runWave(wave2.slice(0, 4), wave2Timeout, true);
     collected.push(...fallback);
   }
@@ -282,10 +281,15 @@ export async function handleStream(
   const rdStreams: Stream[] = [];
 
   for (const candidate of ranked) {
+    const isFastSeekMp4 =
+      candidate.container === 'mp4' &&
+      (candidate.resolution === '1080p' || candidate.resolution === '720p') &&
+      (!candidate.sizeBytes || candidate.sizeBytes <= 3.5 * 1024 ** 3);
     const compactMeta = [
       `📦 ${formatBytes(candidate.sizeBytes)}`,
       candidate.codec ? `🎞️ ${candidate.codec}` : null,
       candidate.container === 'mp4' ? 'MP4' : candidate.container === 'mkv' ? 'MKV' : null,
+      isFastSeekMp4 ? '⚡ Fast-Seek' : null,
       candidate.isCompilation ? '📚 Compilation' : null,
     ]
       .filter(Boolean)
@@ -344,7 +348,7 @@ export async function handleStream(
       });
     }
 
-    // 3. Real-Debrid torrent backup
+    // 3. Real-Debrid torrent stream (AU/APAC CDN for fast seeking)
     if (useRd && candidate.protocol === 'torrent' && (candidate.magnetUrl || candidate.infoHash)) {
       const magnet =
         candidate.magnetUrl || `magnet:?xt=urn:btih:${candidate.infoHash}`;
@@ -372,11 +376,11 @@ export async function handleStream(
     }
   }
 
-  // Balanced Top 20: TorBox Cached (Australian CDN) #1 -> Easynews (LAX) #2 -> Real-Debrid #3
+  // Balanced Top 20: AU/APAC CDNs first — TorBox Cached #1 -> Real-Debrid #2 -> Easynews (LAX) #3
   const topTorbox = torboxStreams.slice(0, 6);
-  const topEasynews = easynewsStreams.slice(0, 9);
-  const topRd = rdStreams.slice(0, 5);
-  const instantStreams = [...topTorbox, ...topEasynews, ...topRd].slice(0, 20);
+  const topRd = rdStreams.slice(0, 6);
+  const topEasynews = easynewsStreams.slice(0, 8);
+  const instantStreams = [...topTorbox, ...topRd, ...topEasynews].slice(0, 20);
   if (instantStreams.length > 0 || isFullMovie) {
     return { streams: instantStreams };
   }

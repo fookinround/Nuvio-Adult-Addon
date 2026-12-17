@@ -581,16 +581,16 @@ export function rankAndFilterResults(
     const scoreTierDiff = Math.floor(b.matchScore / 15) - Math.floor(a.matchScore / 15);
     if (scoreTierDiff !== 0) return scoreTierDiff;
 
-    // 4. Resolution: 1080p first for fast iPad scrubbing, then 4K, 720p, SD
-    const resDiff = IPAD_RES_PREFERENCE[b.resolution] - IPAD_RES_PREFERENCE[a.resolution];
-    if (resDiff !== 0) return resDiff;
-
-    // 5. Strongly prefer .mp4 over .mkv (especially on Easynews)
+    // 4. Strongly prefer fast-seek .mp4 over .mkv (critical for instant iPad scrubbing)
     const aMp4 = a.container === 'mp4' ? 2 : a.container === 'mkv' ? 0 : 1;
     const bMp4 = b.container === 'mp4' ? 2 : b.container === 'mkv' ? 0 : 1;
     if (aMp4 !== bMp4) return bMp4 - aMp4;
 
-    // 6. Prefer H.264 for widest iPad compatibility & fastest scrubbing
+    // 5. Resolution: 1080p first for fast iPad scrubbing, then 4K, 720p, SD
+    const resDiff = IPAD_RES_PREFERENCE[b.resolution] - IPAD_RES_PREFERENCE[a.resolution];
+    if (resDiff !== 0) return resDiff;
+
+    // 6. Prefer H.264 for widest iPad hardware-decoding compatibility & fastest scrubbing
     const aH264 = a.codec === 'H.264' ? 1 : 0;
     const bH264 = b.codec === 'H.264' ? 1 : 0;
     if (aH264 !== bH264) return bH264 - aH264;
