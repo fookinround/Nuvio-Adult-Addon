@@ -260,15 +260,18 @@ export async function handleStream(
   }
 
   const isFullMovie = id.includes(':movie:');
-  const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
+  const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
   const effectiveResults = isFullMovie
-    ? (() => {
-        const noSingleScenes = allResults.filter((r) => !SINGLE_SCENE_REGEX.test(r.title));
-        const fullSized = noSingleScenes.filter(
-          (r) => r.sizeBytes === 0 || r.sizeBytes >= 400 * 1024 ** 2
-        );
-        return fullSized.length > 0 ? fullSized : noSingleScenes;
-      })()
+    ? allResults.filter((r) => {
+        if (r.matchScore < 45) return false;
+        if (SINGLE_SCENE_REGEX.test(r.title)) return false;
+        if (r.sizeBytes > 0) {
+          if (r.sizeBytes < 400 * 1024 ** 2) return false;
+          if (r.resolution === '2160p' && r.sizeBytes < 1.5 * 1024 ** 3) return false;
+          if (r.resolution === '1080p' && r.sizeBytes < 700 * 1024 ** 2) return false;
+        }
+        return true;
+      })
     : allResults;
 
   const ranked = rankAndFilterResults(effectiveResults, config);

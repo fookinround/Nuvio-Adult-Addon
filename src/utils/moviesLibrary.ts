@@ -51,7 +51,6 @@ const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
 const MIN_FULL_MOVIE_BYTES = 400 * 1024 ** 2; // 400 MB floor (blocks single-scene clips via title regex + size)
 const MAX_DAILY_MOVIE_CACHE = 100;
 const STALLED_CACHE_MS = 45 * 60 * 1000;
-const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
 
 const NON_MATURE_YOUTH_REGEX =
   /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes|chick|chicks|slut|sluts|whore|whores)|fresh\s*out\s*of\s*high\s*school|high\s*school|virgin|babysitter|stepdaughter|daughter|lil\s*sis|little\s*sister|cheerleader|prom|naughty\s*student|18\s*year|19\s*year)\b/i;
@@ -89,10 +88,17 @@ export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
   return MATURE_SIGNAL_REGEX.test(haystack);
 }
 
+const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
+
 export function isFullMovieCandidate(hit: IndexerResult): boolean {
-  if (hit.matchScore < 30) return false;
+  if (hit.matchScore < 45) return false;
   if (SINGLE_SCENE_REGEX.test(hit.title)) return false;
-  if (hit.sizeBytes > 0 && hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
+  if (hit.sizeBytes > 0) {
+    if (hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
+    // Reject short single-scene clips disguised as high-res 1080p (<700 MB) or 4K (<1.5 GB)
+    if (hit.resolution === '2160p' && hit.sizeBytes < 1.5 * 1024 ** 3) return false;
+    if (hit.resolution === '1080p' && hit.sizeBytes < 700 * 1024 ** 2) return false;
+  }
   return true;
 }
 

@@ -279,6 +279,9 @@ describe('queryBuilder', () => {
     expect(waves.wave2).toContain('MILF Jugs Vol 8');
     // Title-only DVD filename without studio/date/performers should score >= 65
     expect(scoreCandidate('MILF.Jugs.Vol.08.XXX.1080p.WEB-DL.mp4', dvd)).toBeGreaterThanOrEqual(65);
+    // Wrong volume number (14 or 18) or digit inside "2024"/"1080p" MUST be rejected (<= 15)
+    expect(scoreCandidate('MILF.Jugs.Vol.14.2024.1080p.mp4', dvd)).toBeLessThanOrEqual(15);
+    expect(scoreCandidate('MILF.Jugs.18.XXX.1080p.mp4', dvd)).toBeLessThanOrEqual(15);
   });
 });
 

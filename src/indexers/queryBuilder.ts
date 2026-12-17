@@ -448,21 +448,55 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     score += Math.round((titleHits / titleTokens.length) * 25);
   }
 
-  // Full Movie DVD title & volume-number boost (DVD filenames often omit studio/date/performers)
+  // Full Movie DVD title & strict volume-number matching (prevents wrong-volume & substring false positives)
   if (item.kind === 'movie') {
-    const cleanMovie = cleanToken(item.title).replace(/\b(vol|volume)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleanMovie = cleanToken(item.title)
+      .replace(/\b(vol|volume)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     const movieWords = cleanMovie.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w));
+
+    // Tokenize release with leading-zero normalization (e.g. "08" -> "8", "vol08" -> "vol" + "8")
+    const releaseNormTokens = new Set(
+      normRelease
+        .replace(/\bvol(?:ume)?\s*0*(\d+)\b/g, 'vol $1')
+        .split(' ')
+        .map((t) => t.replace(/^0+(\d+)$/, '$1'))
+        .filter(Boolean)
+    );
+
+    // Check if the movie title specifies a volume/installment number (e.g. "MILF Jugs 8", "Ass Fucked Moms 2")
+    const volMatch = cleanMovie.match(/^(.*?)\s+0*(\d{1,2})$/);
+    const expectedVol = volMatch ? String(Number.parseInt(volMatch[2], 10)) : null;
+
+    if (expectedVol && !releaseNormTokens.has(expectedVol)) {
+      // Wrong or missing volume number (e.g. matched "MILF Jugs 14" or "2024 mp4" instead of "MILF Jugs 8")
+      return Math.min(score, 15);
+    }
+
     if (movieWords.length > 0) {
-      const releaseNormNum = normRelease.replace(/\b0+(\d)\b/g, '$1');
       const matchedWords = movieWords.filter((w) => {
-        const wNorm = w.replace(/^0+(\d)$/, '$1');
-        return releaseNormNum.includes(wNorm);
+        const wNorm = w.replace(/^0+(\d+)$/, '$1');
+        return releaseNormTokens.has(wNorm);
       }).length;
       const ratio = matchedWords / movieWords.length;
+
+      // For short generic titles (<= 3 words without volume number, e.g. "Fresh And Wet"),
+      // require the exact consecutive phrase or studio/performer corroboration
+      const hasConsecutivePhrase =
+        cleanMovie.length >= 6 &&
+        new RegExp(`(?:^|\\s)${cleanMovie.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(
+          normRelease
+        );
+
       if (ratio >= 0.99 && movieWords.length >= 2) {
-        score = Math.max(score, 65);
-      } else if (ratio >= 0.75 && matchedWords >= 2) {
-        score = Math.max(score, 48);
+        if (movieWords.length <= 3 && !expectedVol && !hasConsecutivePhrase && !studioMatched && femaleHits === 0) {
+          score = Math.min(score, 30);
+        } else {
+          score = Math.max(score, 68);
+        }
+      } else if (ratio >= 0.8 && matchedWords >= 3 && (!expectedVol || releaseNormTokens.has(expectedVol))) {
+        score = Math.max(score, 52);
       }
     }
   }
