@@ -89,6 +89,8 @@ export interface MovieHarvestResult {
   probed: number;
   totalVerified: number;
   nextPage: number;
+  rawFetched?: number;
+  error?: string;
 }
 
 /**
@@ -111,7 +113,14 @@ export async function runMovieHarvest(
   const useTorbox = Boolean(config.enableTorrents && torbox.isConfigured);
 
   if (!kv || !tpdb.isConfigured || (!useEasynews && !useTorbox)) {
-    return { added: 0, rejected: 0, probed: 0, totalVerified: lib.movies.length, nextPage: lib.nextPage };
+    return {
+      added: 0,
+      rejected: 0,
+      probed: 0,
+      totalVerified: lib.movies.length,
+      nextPage: lib.nextPage,
+      error: !tpdb.isConfigured ? 'tpdb_unconfigured' : 'missing_kv_or_providers',
+    };
   }
 
   const now = Date.now();
@@ -124,11 +133,18 @@ export async function runMovieHarvest(
   const existingIds = new Set(lib.movies.map((m) => m.id));
   const toProbe: Array<{ item: NormalizedMediaItem; addonId: string; queries: string[] }> = [];
   let page = lib.nextPage;
+  let rawFetched = 0;
+  let lastError: string | undefined;
 
   for (let hop = 0; hop < 3 && toProbe.length < maxProbes; hop++) {
-    const rawPage = await tpdb
-      .listMovies({ page, perPage: 50, siteId })
-      .catch(() => []);
+    let rawPage: NormalizedMediaItem[] = [];
+    try {
+      rawPage = await tpdb.listMovies({ page, perPage: 50, siteId });
+      rawFetched += rawPage.length;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      break;
+    }
 
     const reachedEnd = rawPage.length < 50;
     for (const item of rawPage) {
@@ -270,5 +286,7 @@ export async function runMovieHarvest(
     probed: toProbe.length,
     totalVerified: lib.movies.length,
     nextPage: page,
+    rawFetched,
+    ...(lastError ? { error: lastError } : {}),
   };
 }
