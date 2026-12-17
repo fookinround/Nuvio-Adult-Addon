@@ -51,7 +51,7 @@ const NON_MATURE_YOUTH_REGEX =
   /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes|chick|chicks|slut|sluts|whore|whores)|fresh\s*out\s*of\s*high\s*school|high\s*school|virgin|babysitter|stepdaughter|daughter|lil\s*sis|little\s*sister|cheerleader|prom|naughty\s*student|18\s*year|19\s*year)\b/i;
 
 const MATURE_SIGNAL_REGEX =
-  /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx)\b/i;
+  /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx|busty|bbw|plump|voluptuous|natural\s*tits|big\s*naturals?|big\s*tits|big\s*boobs|huge\s*boobs|giant\s*boobs|jugs|stacked|curvy)\b/i;
 
 export function isFavoriteMovieStudio(item: NormalizedMediaItem): boolean {
   const siteId = (item.site?.id || '').toLowerCase();
@@ -60,9 +60,9 @@ export function isFavoriteMovieStudio(item: NormalizedMediaItem): boolean {
 }
 
 /**
- * Strict mature/MILF/older filter for Full Movies.
- * Rejects any youth/teen/college titles and requires either an inherently mature studio
- * or explicit mature/MILF/cougar/older/mom/granny/housewife/30+/40+/50+ signals.
+ * Mature + Busty/BBW/Naturals/Voluptuous filter for Full Movies.
+ * Strictly rejects any youth/teen/college titles and requires either an inherently mature studio
+ * or explicit Mature/MILF/Granny/Cougar/Busty/BBW/Naturals/Voluptuous signals.
  */
 export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
   const haystack = [
@@ -84,7 +84,7 @@ export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
 }
 
 export function isFullMovieCandidate(hit: IndexerResult): boolean {
-  if (hit.matchScore < 40) return false;
+  if (hit.matchScore < 30) return false;
   if (SINGLE_SCENE_REGEX.test(hit.title)) return false;
   if (hit.sizeBytes > 0 && hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
   return true;
@@ -434,10 +434,16 @@ export interface MovieHarvestResult {
 export async function runMovieHarvest(
   config: ResolvedConfig,
   kv: KVNamespace | undefined,
-  opts: { maxProbes?: number; siteId?: string } = {}
+  opts: { maxProbes?: number; siteId?: string; resetRejected?: boolean } = {}
 ): Promise<MovieHarvestResult> {
   const maxProbes = opts.maxProbes ?? 12;
   const [lib, profile] = await Promise.all([loadVerifiedMovies(kv), loadTasteProfile(kv)]);
+
+  if (opts.resetRejected) {
+    lib.rejectedIds = {};
+    lib.sourcePages = {};
+    lib.sourceIndex = 0;
+  }
 
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
   const useEasynews = Boolean(
@@ -661,21 +667,29 @@ export async function runMovieHarvest(
     easynewsMisses.push(...toProbe);
   }
 
-  // Wave B: Check Knaben + batched TorBox cache for Easynews misses, and quietly auto-cache up to 10/day for favorite studios
+  // Wave B: Check Knaben + batched TorBox cache for ALL Easynews misses (no slice(0,6) drop!)
   if (useTorbox && easynewsMisses.length > 0) {
-    const targets = easynewsMisses.slice(0, 6);
-    const rest = easynewsMisses.slice(6);
+    const torrentLists: Array<{
+      entry: (typeof easynewsMisses)[number];
+      validHits: IndexerResult[];
+      validHashes: string[];
+    }> = [];
 
-    const torrentLists = await Promise.all(
-      targets.map(async (entry) => {
-        const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
-        const validHits = hits.filter((h) => isFullMovieCandidate(h) && h.infoHash);
-        const validHashes = validHits.map((h) => h.infoHash!.toLowerCase());
-        return { entry, validHits, validHashes };
-      })
-    );
+    const KNABEN_BATCH = 6;
+    for (let i = 0; i < easynewsMisses.length; i += KNABEN_BATCH) {
+      const batch = easynewsMisses.slice(i, i + KNABEN_BATCH);
+      const batchRes = await Promise.all(
+        batch.map(async (entry) => {
+          const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
+          const validHits = hits.filter((h) => isFullMovieCandidate(h) && h.infoHash);
+          const validHashes = validHits.map((h) => h.infoHash!.toLowerCase());
+          return { entry, validHits, validHashes };
+        })
+      );
+      torrentLists.push(...batchRes);
+    }
 
-    const allHashes = torrentLists.flatMap((t) => t.validHashes);
+    const allHashes = Array.from(new Set(torrentLists.flatMap((t) => t.validHashes)));
     const cachedHashes =
       allHashes.length > 0
         ? await torbox.checkTorrentCached(allHashes).catch(() => new Set<string>())
@@ -764,10 +778,6 @@ export async function runMovieHarvest(
         lib.rejectedIds[entry.addonId] = now;
         rejected++;
       }
-    }
-    for (const entry of rest) {
-      lib.rejectedIds[entry.addonId] = now;
-      rejected++;
     }
   } else {
     for (const entry of easynewsMisses) {

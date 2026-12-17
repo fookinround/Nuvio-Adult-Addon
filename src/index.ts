@@ -292,7 +292,8 @@ app.post('/:config/admin/warm-movies', async (c) => {
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const maxProbesParam = Number.parseInt(c.req.query('max') || '12', 10);
   const maxProbes = Number.isFinite(maxProbesParam) ? Math.min(20, Math.max(4, maxProbesParam)) : 12;
-  const res = await runMovieHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes });
+  const resetRejected = c.req.query('reset') === '1';
+  const res = await runMovieHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes, resetRejected });
   return c.json({ ok: true, ...res });
 });
 

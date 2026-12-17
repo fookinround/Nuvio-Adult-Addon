@@ -53,7 +53,7 @@ describe('isMatureFullMovie', () => {
     ).toBe(true);
   });
 
-  it('rejects non-mature or youth-themed movies even from Score', () => {
+  it('allows Busty/BBW/Naturals/Voluptuous movies while strictly rejecting teen/young/college titles', () => {
     expect(
       isMatureFullMovie(
         makeMovie({
@@ -66,9 +66,18 @@ describe('isMatureFullMovie', () => {
     expect(
       isMatureFullMovie(
         makeMovie({
-          title: 'Score Fuck Dolls 5',
+          title: 'Plump Desires 3',
           site: { id: '6485', source: 'tpdb', name: 'Score' },
-          tags: ['Big Tits', 'Lingerie'],
+          tags: ['BBW', 'Natural Tits'],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isMatureFullMovie(
+        makeMovie({
+          title: 'Random Office Party',
+          site: { id: '9999', source: 'tpdb', name: 'Other Studio' },
+          tags: ['Office'],
         })
       )
     ).toBe(false);
@@ -76,7 +85,7 @@ describe('isMatureFullMovie', () => {
 });
 
 describe('buildMovieHarvestSources', () => {
-  it('includes all 6 favorite studios and pairs watched scene tags with mature', () => {
+  it('includes all 6 favorite studios and keeps mature/busty scene tags while skipping teen', () => {
     const profile = emptyTasteProfile();
     profile.tagWeights = {
       'Big Natural Tits': 10,
@@ -89,7 +98,7 @@ describe('buildMovieHarvestSources', () => {
       FAVORITE_MOVIE_STUDIOS.map((s) => s.numericId)
     );
     const queries = sources.filter((s) => s.q).map((s) => s.q);
-    expect(queries).toContain('mature big natural tits');
+    expect(queries).toContain('big natural tits');
     expect(queries).toContain('milf');
     expect(queries).toContain('mature stockings');
     expect(queries.some((q) => q?.includes('teen'))).toBe(false);

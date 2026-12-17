@@ -935,75 +935,45 @@ export class MetadataService {
     const filter = this.config.contentFilter;
     const femaleOnly = filter === 'straight';
     const page = opts.page ?? 1;
-    const poolCacheKey = `v7:fav:performers:pool:dual:${filter}`;
+    const poolCacheKey = `v8:fav:performers:pool:stash:${filter}`;
 
-    // 60s edge cache so newly liked performers on StashDB or ThePornDB appear live
     const pool = await withEdgeCache<MetaPreview[]>(poolCacheKey, 60, async () => {
-      const [stashPerformers, tpdbPerformers] = await Promise.all([
-        (async () => {
-          if (!this.stash.isConfigured) return [];
-          try {
-            const firstPage = await this.stash.listPerformers({
-              page: 1,
+      if (!this.stash.isConfigured) return [];
+      try {
+        const firstPage = await this.stash.listPerformers({
+          page: 1,
+          perPage: 100,
+          femaleOnly,
+          isFavorite: true,
+        });
+        let all = firstPage;
+        if (firstPage.length >= 100) {
+          const secondPage = await this.stash
+            .listPerformers({
+              page: 2,
               perPage: 100,
               femaleOnly,
               isFavorite: true,
-            });
-            let all = firstPage;
-            if (firstPage.length >= 100) {
-              const secondPage = await this.stash
-                .listPerformers({
-                  page: 2,
-                  perPage: 100,
-                  femaleOnly,
-                  isFavorite: true,
-                })
-                .catch(() => []);
-              const seen = new Set(all.map((p) => p.id));
-              for (const p of secondPage) {
-                if (!seen.has(p.id)) {
-                  seen.add(p.id);
-                  all.push(p);
-                }
-              }
+            })
+            .catch(() => []);
+          const seen = new Set(all.map((p) => p.id));
+          for (const p of secondPage) {
+            if (!seen.has(p.id)) {
+              seen.add(p.id);
+              all.push(p);
             }
-            return all;
-          } catch {
-            return [];
           }
-        })(),
-        (async () => {
-          if (!this.tpdb.isConfigured) return [];
-          try {
-            const favs = await this.tpdb.getFavourites();
-            const fetched = await Promise.all(
-              favs.performers.slice(0, 40).map((id) => this.tpdb.getPerformer(id).catch(() => null))
-            );
-            return fetched.filter((p): p is NormalizedPerformer => Boolean(p));
-          } catch {
-            return [];
-          }
-        })(),
-      ]);
-
-      // Deduplicate by normalized performer name (preferring StashDB entry if present in both)
-      const seenNames = new Set<string>();
-      const merged: NormalizedPerformer[] = [];
-      for (const p of [...stashPerformers, ...tpdbPerformers]) {
-        if (!isAllowedPerformer(p, filter)) continue;
-        const nameKey = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!nameKey || seenNames.has(nameKey)) continue;
-        seenNames.add(nameKey);
-        merged.push(p);
+        }
+        return all
+          .filter((p) => isAllowedPerformer(p, filter))
+          .map(performerToMetaPreview);
+      } catch {
+        return [];
       }
-
-      return merged.map(performerToMetaPreview);
     });
 
     if (pool.length === 0) return [];
 
-    // Rotate shuffle order every 30 seconds so every visit/refresh shows a fresh mix
-    // across ALL favorite performers while keeping page 1/2/3 pagination duplicate-free.
     const shuffled = [...pool];
     let seed = Math.floor(Date.now() / 30_000) || 1;
     const nextRand = () => {
@@ -1022,43 +992,23 @@ export class MetadataService {
   async listFavoriteStudios(opts: { page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
     const page = opts.page ?? 1;
-    const cacheKey = `v5:fav:studios:dual:az:${filter}`;
+    const cacheKey = `v6:fav:studios:stash:az:${filter}`;
 
-    // 60s edge cache so newly liked studios on StashDB or ThePornDB appear live
     const allStudios = await withEdgeCache<MetaPreview[]>(cacheKey, 60, async () => {
-      const [stashStudios, tpdbStudios] = await Promise.all([
-        this.stash.isConfigured
-          ? this.stash
-              .listStudios({ page: 1, perPage: 100, isFavorite: true })
-              .catch(() => [])
-          : Promise.resolve([]),
-        (async () => {
-          if (!this.tpdb.isConfigured) return [];
-          try {
-            const favs = await this.tpdb.getFavourites();
-            const fetched = await Promise.all(
-              favs.sites.slice(0, 30).map((id) => this.tpdb.getSite(id).catch(() => null))
-            );
-            return fetched.filter((s): s is NormalizedSite => Boolean(s));
-          } catch {
-            return [];
-          }
-        })(),
-      ]);
-
-      const seenNames = new Set<string>();
-      const merged: NormalizedSite[] = [];
-      for (const s of [...stashStudios, ...tpdbStudios]) {
-        if (!isAllowedStudio(s, filter)) continue;
-        const nameKey = s.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!nameKey || seenNames.has(nameKey)) continue;
-        seenNames.add(nameKey);
-        merged.push(s);
+      if (!this.stash.isConfigured) return [];
+      try {
+        const items = await this.stash.listStudios({
+          page: 1,
+          perPage: 100,
+          isFavorite: true,
+        });
+        return items
+          .filter((s) => isAllowedStudio(s, filter))
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map(siteToMetaPreview);
+      } catch {
+        return [];
       }
-
-      return merged
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map(siteToMetaPreview);
     });
 
     const start = (page - 1) * 25;
@@ -1070,36 +1020,30 @@ export class MetadataService {
     const sort = this.resolveStashSort(opts.genre);
     const isSortGenre = ['trending', 'popular', 'latest'].includes(opts.genre?.toLowerCase() || '');
     const studioOrNiche = isSortGenre ? undefined : opts.genre;
-    const cacheKey = `v5:catalog:scenes:dual:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
+    const cacheKey = `v6:catalog:scenes:stash:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
 
     return withEdgeCache(cacheKey, 600, async () => {
       const query = [studioOrNiche, opts.q].filter(Boolean).join(' ').trim() || undefined;
       const today = new Date().toISOString().slice(0, 10);
 
-      const [tpdbItems, stashItems] = await Promise.all([
-        this.tpdb.isConfigured
-          ? this.tpdb.listScenes({ page: opts.page, perPage: 25, q: query }).catch(() => [])
-          : Promise.resolve([]),
-        this.useStashFallback
-          ? this.stash
-              .listScenes({ page: opts.page, perPage: 40, q: query, sort })
-              .catch(() => [])
-          : Promise.resolve([]),
-      ]);
+      // Scenes are StashDB-only (TPDB is reserved strictly for Full Movies)
+      if (this.useStashFallback) {
+        const items = await this.stash
+          .listScenes({ page: opts.page, perPage: 60, q: query, sort })
+          .catch(() => []);
+        const filtered = dedupeMediaItems(items).filter(
+          (item) =>
+            (!item.date || item.date <= today) &&
+            isAllowedMediaItem(item, filter, HOME_FILTER_OPTS)
+        );
+        const ordered =
+          query || sort === 'DATE'
+            ? capPerformerRepetition(filtered, 2).slice(0, 25)
+            : this.filterAndBoostHomeScenes(filtered, filter);
+        return ordered.map(mediaItemToMetaPreview);
+      }
 
-      // Interleave TPDB + StashDB and deduplicate across both databases
-      const combined = dedupeMediaItems([...tpdbItems, ...stashItems]).filter(
-        (item) =>
-          (!item.date || item.date <= today) &&
-          isAllowedMediaItem(item, filter, HOME_FILTER_OPTS)
-      );
-
-      const ordered =
-        query || sort === 'DATE'
-          ? capPerformerRepetition(combined, 2).slice(0, 25)
-          : this.filterAndBoostHomeScenes(combined, filter);
-
-      return ordered.map(mediaItemToMetaPreview);
+      return [];
     });
   }
 
@@ -1123,11 +1067,10 @@ export class MetadataService {
         : opts.siteId ?? '6485';
 
     const matureSignal =
-      /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|mom|moms|mommy|mother|housewife|housewives|granny|gilf|grandma|30\+|40\+|50\+|60\+|aunt|stepmom|wife|wives)\b/i;
+      /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|mom|moms|mommy|mother|housewife|housewives|granny|gilf|grandma|30\+|40\+|50\+|60\+|aunt|stepmom|wife|wives|busty|bbw|plump|voluptuous|natural\s*tits|big\s*naturals?|big\s*tits|big\s*boobs|huge\s*boobs|giant\s*boobs|jugs|stacked|curvy)\b/i;
     const youthBlock =
       /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes)|virgin|babysitter|stepdaughter|lil\s*sis|cheerleader)\b/i;
 
-    // For tag genres in Discover -> Movies, pair non-age tags with "mature" so results stay mature
     const effectiveQuery = opts.q
       ? opts.q
       : studioMatch
@@ -1138,7 +1081,7 @@ export class MetadataService {
             : `mature ${opts.genre}`
           : undefined;
 
-    const cacheKey = `v9:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${effectiveQuery ?? ''}:${genreKey}`;
+    const cacheKey = `v10:catalog:movies:tpdb:${filter}:${effectiveSiteId ?? 'all'}:${opts.page ?? 1}:${effectiveQuery ?? ''}:${genreKey}`;
     return withEdgeCache(cacheKey, 900, async () => {
       if (this.tpdb.isConfigured) {
         try {
