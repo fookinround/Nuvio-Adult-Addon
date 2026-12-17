@@ -34,16 +34,6 @@ export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
 ] as const;
 
-/** High-availability mature/busty DVD studios (strictly filtered through isMatureFullMovie). */
-export const BONUS_DVD_STUDIOS = [
-  { numericId: '130', name: 'Naughty America' },
-  { numericId: '92', name: 'Brazzers' },
-  { numericId: '4635', name: "Devil's Film" },
-  { numericId: '1287', name: 'Zero Tolerance' },
-  { numericId: '4611', name: 'Evil Angel' },
-  { numericId: '263', name: 'Sweetheart Video' },
-] as const;
-
 const FAVORITE_STUDIO_NAMES = new Set(FAVORITE_MOVIE_STUDIOS.map((s) => s.name.toLowerCase()));
 const FAVORITE_STUDIO_IDS = new Set<string>(
   FAVORITE_MOVIE_STUDIOS.flatMap((s) => [s.uuid, s.numericId])
@@ -183,14 +173,6 @@ export function buildMovieHarvestSources(profile: TasteProfile): MovieHarvestSou
 
   for (const q of CORE_MATURE_QUERIES) {
     addQuery(q);
-  }
-
-  for (const studio of BONUS_DVD_STUDIOS) {
-    sources.push({
-      key: `site:${studio.numericId}`,
-      label: studio.name,
-      siteId: studio.numericId,
-    });
   }
 
   return sources;
