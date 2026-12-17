@@ -19,6 +19,7 @@ import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { Stream } from '../types/stremio';
 import { signPayload } from '../utils/crypto';
+import { preResolveTorboxStream } from './resolve';
 
 export interface ResolveTokenPayload {
   protocol: 'usenet' | 'torrent' | 'rd' | 'easynews';
@@ -30,7 +31,8 @@ export interface ResolveTokenPayload {
 }
 
 // Local PoP edge cache ONLY with short 10-minute TTL so Easynews sig tokens are ALWAYS fresh & local!
-const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v11-search/';
+// v12-search/ includes pre-annotated TorBox checkCached status so /stream skips redundant TorBox calls.
+const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v12-search/';
 const EDGE_SEARCH_TTL_SECONDS = 600;
 
 function getEdgeCache(): Cache | null {
@@ -168,10 +170,40 @@ async function searchAllProvidersForScene(
   return collected;
 }
 
+async function annotateTorboxCacheStatus(
+  config: ResolvedConfig,
+  results: IndexerResult[]
+): Promise<void> {
+  const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+  if (!torbox.isConfigured || results.length === 0) return;
+
+  const usenetHashes = results
+    .filter((r) => r.protocol === 'usenet' && r.cacheHash)
+    .map((r) => r.cacheHash!);
+  const torrentHashes = results
+    .filter((r) => r.protocol === 'torrent' && r.cacheHash)
+    .map((r) => r.cacheHash!);
+
+  if (usenetHashes.length === 0 && torrentHashes.length === 0) return;
+
+  const [cachedUsenet, cachedTorrents] = await Promise.all([
+    torbox.checkUsenetCached(usenetHashes),
+    torbox.checkTorrentCached(torrentHashes),
+  ]);
+
+  for (const r of results) {
+    if (r.protocol === 'usenet' && r.cacheHash) {
+      r.cached = cachedUsenet.has(r.cacheHash.toLowerCase());
+    } else if (r.protocol === 'torrent' && r.cacheHash) {
+      r.cached = cachedTorrents.has(r.cacheHash.toLowerCase());
+    }
+  }
+}
+
 /**
  * Speculative prefetch called asynchronously when the user opens a video Detail page (/meta).
- * Runs the FULL Easynews + TorBox + Real-Debrid search in the user's local Cloudflare PoP
- * so tapping Play 2 seconds later is instant AND includes all providers with fresh Easynews sigs!
+ * Runs the FULL Easynews + TorBox + Real-Debrid search + TorBox checkCached + pre-resolves the #1
+ * TorBox Cached CDN URL in the user's local Cloudflare PoP so tapping Play is nearly instantaneous!
  */
 export async function prefetchStreamsForScene(
   config: ResolvedConfig,
@@ -189,7 +221,24 @@ export async function prefetchStreamsForScene(
 
     const results = await searchAllProvidersForScene(config, mediaItem);
     if (results.length > 0) {
+      await annotateTorboxCacheStatus(config, results);
       await writeEdgeSearchCache(id, results);
+
+      // Background pre-resolve #1 TorBox Cached stream's direct CDN URL
+      const ranked = rankAndFilterResults(results, config);
+      const topCached = ranked.find(
+        (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
+      );
+      if (topCached) {
+        await preResolveTorboxStream(config, {
+          protocol: topCached.protocol as 'torrent' | 'usenet',
+          sceneId: id,
+          url: topCached.downloadUrl,
+          magnet: topCached.magnetUrl,
+          title: topCached.title,
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        });
+      }
     }
   } catch {
     // Non-fatal background prefetch
@@ -201,14 +250,14 @@ export async function handleStream(
   rawId: string,
   origin: string,
   configPrefix: string,
-  _extra?: {
+  extra?: {
     kv?: KVNamespace;
     waitUntil?: (promise: Promise<unknown>) => void;
   }
 ): Promise<{ streams: Stream[] }> {
   const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
 
-  // Check local PoP Edge Cache (fresh 10-min TTL, populated by /meta prefetch or recent click)
+  // Check local PoP Edge Cache (already includes TorBox checkCached status!)
   let allResults: IndexerResult[] | null = await readEdgeSearchCache(id);
 
   if (!allResults) {
@@ -221,6 +270,7 @@ export async function handleStream(
 
     allResults = await searchAllProvidersForScene(config, mediaItem);
     if (allResults.length > 0) {
+      await annotateTorboxCacheStatus(config, allResults);
       await writeEdgeSearchCache(id, allResults);
     }
   }
@@ -229,34 +279,9 @@ export async function handleStream(
     return { streams: [] };
   }
 
-  // Batch check TorBox cache status for Usenet & Torrents
   const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
   const realDebrid = new RealDebridClient(config.realDebridBaseUrl, config.realDebridApiKey);
   const useRd = config.enableRealDebrid && config.enableTorrents && realDebrid.isConfigured;
-
-  if (torbox.isConfigured) {
-    const usenetHashes = allResults
-      .filter((r) => r.protocol === 'usenet' && r.cacheHash)
-      .map((r) => r.cacheHash!);
-    const torrentHashes = allResults
-      .filter((r) => r.protocol === 'torrent' && r.cacheHash)
-      .map((r) => r.cacheHash!);
-
-    if (usenetHashes.length > 0 || torrentHashes.length > 0) {
-      const [cachedUsenet, cachedTorrents] = await Promise.all([
-        torbox.checkUsenetCached(usenetHashes),
-        torbox.checkTorrentCached(torrentHashes),
-      ]);
-
-      for (const r of allResults) {
-        if (r.protocol === 'usenet' && r.cacheHash) {
-          r.cached = cachedUsenet.has(r.cacheHash.toLowerCase());
-        } else if (r.protocol === 'torrent' && r.cacheHash) {
-          r.cached = cachedTorrents.has(r.cacheHash.toLowerCase());
-        }
-      }
-    }
-  }
 
   const isFullMovie = id.includes(':movie:');
   const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
@@ -381,6 +406,24 @@ export async function handleStream(
   const topRd = rdStreams.slice(0, 6);
   const topEasynews = easynewsStreams.slice(0, 8);
   const instantStreams = [...topTorbox, ...topRd, ...topEasynews].slice(0, 20);
+
+  // Pre-resolve the #1 TorBox Cached CDN URL in background so tapping Play redirects in < 30ms
+  const firstTorboxCandidate = ranked.find(
+    (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
+  );
+  if (firstTorboxCandidate && extra?.waitUntil) {
+    extra.waitUntil(
+      preResolveTorboxStream(config, {
+        protocol: firstTorboxCandidate.protocol as 'torrent' | 'usenet',
+        sceneId: id,
+        url: firstTorboxCandidate.downloadUrl,
+        magnet: firstTorboxCandidate.magnetUrl,
+        title: firstTorboxCandidate.title,
+        exp,
+      })
+    );
+  }
+
   if (instantStreams.length > 0 || isFullMovie) {
     return { streams: instantStreams };
   }

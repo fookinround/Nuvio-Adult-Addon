@@ -2,11 +2,107 @@ import { pickRdVideoFile, RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, pickMainVideoFile, TorBoxClient } from '../debrid/torbox';
 import { resolveEasynewsDirectUrl } from '../indexers/easynews';
 import type { ResolvedConfig } from '../types/config';
-import { verifyPayload } from '../utils/crypto';
+import { md5Hex, verifyPayload } from '../utils/crypto';
 import type { ResolveTokenPayload } from './stream';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const RESOLVED_CACHE_ORIGIN = 'https://cache.nuvio-adult.internal/v1-resolved/';
+const RESOLVED_CACHE_TTL_SECONDS = 900; // 15 min local PoP cache for TorBox/RD direct CDN URLs
+
+function buildResolvedCacheKey(protocol: string, payload: ResolveTokenPayload): string {
+  const source = payload.magnet || payload.url || payload.title;
+  return `${protocol}/${md5Hex(`${protocol}:${source}`)}`;
+}
+
+async function readResolvedUrlCache(key: string): Promise<string | null> {
+  try {
+    const cache = (caches as unknown as { default?: Cache }).default;
+    if (!cache) return null;
+    const hit = await cache.match(new Request(`${RESOLVED_CACHE_ORIGIN}${key}`));
+    if (!hit) return null;
+    const url = (await hit.text()).trim();
+    return /^https?:\/\//i.test(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeResolvedUrlCache(key: string, cdnUrl: string): Promise<void> {
+  try {
+    const cache = (caches as unknown as { default?: Cache }).default;
+    if (!cache || !/^https?:\/\//i.test(cdnUrl)) return;
+    await cache.put(
+      new Request(`${RESOLVED_CACHE_ORIGIN}${key}`),
+      new Response(cdnUrl, {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': `public, max-age=${RESOLVED_CACHE_TTL_SECONDS}`,
+        },
+      })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Quietly resolves a cached TorBox torrent/usenet item to its direct CDN URL in the background
+ * (via waitUntil) so tapping Play 1-2s later redirects in < 30ms instead of waiting ~1.2s.
+ */
+export async function preResolveTorboxStream(
+  config: ResolvedConfig,
+  payload: ResolveTokenPayload
+): Promise<void> {
+  try {
+    if (payload.protocol !== 'torrent' && payload.protocol !== 'usenet') return;
+    const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+    if (!torbox.isConfigured) return;
+
+    const cacheKey = buildResolvedCacheKey(payload.protocol, payload);
+    const existing = await readResolvedUrlCache(cacheKey);
+    if (existing) return;
+
+    let downloadId: number | undefined;
+    if (payload.protocol === 'usenet') {
+      if (!payload.url) return;
+      const existingList = await torbox.getUsenetList(true).catch(() => []);
+      const normTarget = payload.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 60);
+      const found = existingList.find((item) => {
+        const normName = (item.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+        return normTarget.length >= 10 && normName.includes(normTarget);
+      });
+      downloadId = found ? found.id : await torbox.createUsenetDownload(payload.url, payload.title);
+    } else {
+      const magnet = payload.magnet || payload.url;
+      if (!magnet) return;
+      downloadId = await torbox.createTorrent(magnet);
+    }
+
+    if (!downloadId) return;
+
+    const list =
+      payload.protocol === 'usenet'
+        ? await torbox.getUsenetList(true).catch(() => [])
+        : await torbox.getTorrentList(true).catch(() => []);
+    const item = list.find((entry) => entry.id === downloadId);
+    if (!item || !isDownloadReady(item)) return;
+
+    const videoFile = pickMainVideoFile(item.files);
+    if (!videoFile) return;
+
+    const cdnUrl =
+      payload.protocol === 'usenet'
+        ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id)
+        : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id);
+    if (cdnUrl) {
+      await writeResolvedUrlCache(cacheKey, cdnUrl);
+    }
+  } catch {
+    // Non-fatal background pre-resolve
+  }
 }
 
 export interface ResolveResult {
@@ -47,7 +143,7 @@ export async function handleResolve(opts: {
     return { status: 410, message: 'Stream link expired — please refresh streams' };
   }
 
-  // Easynews instant HTTPS redirect
+  // Easynews instant HTTPS redirect (always live-enforced to LAX, never cached globally)
   if (protocol === 'easynews') {
     if (!config.easynewsUsername || !config.easynewsPassword) {
       return { status: 503, message: 'Easynews credentials are not configured' };
@@ -59,6 +155,15 @@ export async function handleResolve(opts: {
       config.easynewsPassword
     );
     return { status: 302, redirectUrl: directUrl, payload };
+  }
+
+  // Fast path: return pre-resolved TorBox/Real-Debrid CDN URL in < 20ms from local PoP Edge Cache
+  const cacheKey = buildResolvedCacheKey(protocol, payload);
+  if (!opts.existingId) {
+    const cachedCdnUrl = await readResolvedUrlCache(cacheKey);
+    if (cachedCdnUrl) {
+      return { status: 302, redirectUrl: cachedCdnUrl, payload };
+    }
   }
 
   const maxPolls = opts.maxPolls ?? 6;
@@ -86,6 +191,7 @@ export async function handleResolve(opts: {
         const info = await rd.getTorrentInfo(rdId);
         if (info.status === 'downloaded' && info.links && info.links.length > 0) {
           const directUrl = await rd.unrestrictLink(info.links[0]);
+          await writeResolvedUrlCache(cacheKey, directUrl);
           return { status: 302, redirectUrl: directUrl, payload };
         }
         if (['magnet_error', 'error', 'virus', 'dead'].includes(info.status)) {
@@ -157,6 +263,7 @@ export async function handleResolve(opts: {
             protocol === 'usenet'
               ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id)
               : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id);
+          await writeResolvedUrlCache(cacheKey, cdnUrl);
           return { status: 302, redirectUrl: cdnUrl, payload };
         }
       }
