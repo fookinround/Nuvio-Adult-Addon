@@ -112,13 +112,13 @@ export function buildManifest(config: ResolvedConfig): Manifest {
   const hasScenes = config.catalogs.includes('scenes');
   const hasMovies = config.catalogs.includes('movies') || hasScenes;
 
-  // 1. Top Scene rows (wide 16:9 under Discover -> Series) + Favorite Performers right under Endless Shuffle
+  // 1. Newest Releases -> My Favorite Performers -> Performer Spotlight -> Endless Scenes
   if (hasFavs) {
     catalogs.push(
       {
         type: 'series',
-        id: 'stash-endless-shuffle',
-        name: 'Endless Scenes',
+        id: 'stash-latest-scenes',
+        name: 'Latest Releases',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -129,53 +129,20 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       },
       {
         type: 'series',
-        id: 'stash-niche-indie',
-        name: 'Niche & Indie Scenes',
-        extra: [{ name: 'skip', isRequired: false }],
-      }
-    );
-  }
-
-  // 2. Curated Full Movies Hub (portrait 2:3 DVD covers under Discover -> Movies)
-  if (hasMovies) {
-    catalogs.push(
-      {
-        type: 'movie',
-        id: 'tpdb-movies',
-        name: 'Endless Full Movies',
-        extra: [
-          { name: 'search', isRequired: false },
-          { name: 'skip', isRequired: false },
-        ],
-      },
-      {
-        type: 'movie',
-        id: 'tpdb-movies-latest',
-        name: 'Latest from My 6 Studios',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'tpdb-movies-tags',
-        name: 'Tag-Matched Movies',
-        extra: [{ name: 'skip', isRequired: false }],
-      },
-      {
-        type: 'movie',
-        id: 'tpdb-movies-throwbacks',
-        name: 'Throwback Movies (2008–2018)',
-        extra: [{ name: 'skip', isRequired: false }],
-      }
-    );
-  }
-
-  // 3. Remaining streamlined Scene rows + Recently Watched + Favorite Studios at bottom of Home
-  if (hasFavs) {
-    catalogs.push(
-      {
-        type: 'series',
         id: 'stash-performer-spotlight',
         name: 'Performer Spotlight',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-endless-shuffle',
+        name: 'Endless Scenes',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-niche-indie',
+        name: 'Niche & Indie Scenes',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -196,18 +163,40 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     });
   }
 
+  // 2. Full Movies Hub (portrait 2:3 DVD covers under Discover -> Movies)
+  if (hasMovies) {
+    catalogs.push(
+      {
+        type: 'movie',
+        id: 'tpdb-movies-latest',
+        name: 'Latest from My 6 Studios',
+        extra: [
+          { name: 'search', isRequired: false },
+          { name: 'skip', isRequired: false },
+        ],
+      },
+      {
+        type: 'movie',
+        id: 'tpdb-movies-tags',
+        name: 'Tag-Matched Movies',
+        extra: [{ name: 'skip', isRequired: false }],
+      }
+    );
+  }
+
+  // 3. Favorite Studios + Recently Watched at the very bottom of Home
   if (hasFavs) {
     catalogs.push(
       {
         type: 'series',
-        id: 'stash-recent-watched',
-        name: 'Recently Watched',
+        id: 'stash-fav-studios',
+        name: 'My Favorite Studios',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
         type: 'series',
-        id: 'stash-fav-studios',
-        name: 'My Favorite Studios',
+        id: 'stash-recent-watched',
+        name: 'Recently Watched',
         extra: [{ name: 'skip', isRequired: false }],
       }
     );
@@ -290,7 +279,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '2.2.0',
+    version: '2.3.0',
     name: config.addonName,
     description:
       'Personal streaming library with wide 16:9 Scenes (Series), portrait 2:3 Mature Full Movies (Movies), StashDB Favorites sync, and instant TorBox/Easynews LAX/Real-Debrid playback.',

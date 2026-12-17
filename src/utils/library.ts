@@ -337,9 +337,57 @@ export function selectRecommendedFromLibrary(
   return combined.slice(start, start + pageSize).map((r) => r.preview);
 }
 
+const GENERIC_SCENE_TAGS = new Set([
+  'hardcore',
+  'vaginal',
+  'vaginal sex',
+  'sex',
+  'straight',
+  'caucasian',
+  'white',
+  'indoors',
+  'bedroom',
+  'living room',
+  'one on one',
+  '1 on 1',
+  'blowjob',
+  'cumshot',
+  'facial',
+  'cowgirl',
+  'doggy style',
+  'missionary',
+  'hd',
+  '4k',
+]);
+
 /**
- * Endless Shuffle (#1 Hub Row): 70% Favorite Performers / 30% Favorite Studios blend,
- * excludes 30-day watched scenes, fresh 30s shuffle, infinite pagination.
+ * Row #1: Newest Releases Scenes — verified instant-playable scenes sorted newest release date first.
+ */
+export function selectLatestReleasesFromLibrary(
+  library: VerifiedLibrary,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const today = new Date().toISOString().slice(0, 10);
+  const eligible = library.scenes.filter((r) => Boolean(r.date) && r.date! <= today);
+  const sorted = [...eligible].sort((a, b) => {
+    const dateDiff = (b.date || '').localeCompare(a.date || '');
+    if (dateDiff !== 0) return dateDiff;
+    if (a.isFavoritePerformer !== b.isFavoritePerformer) {
+      return a.isFavoritePerformer ? -1 : 1;
+    }
+    return b.popularityScore - a.popularityScore;
+  });
+  const capped = capVerifiedPerformerRepetition(sorted, 2);
+  const finalPool = capped.length >= pageSize ? capped : sorted;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
+}
+
+/**
+ * Endless Scenes: strictly Favorite Performers OR scenes whose tags closely match
+ * the characteristic tags of the user's Favorite Performers (plus watched tags).
+ * Excludes 30-day watched scenes, fresh 30s shuffle, infinite pagination.
  */
 export function selectEndlessShuffleFromLibrary(
   library: VerifiedLibrary,
@@ -351,27 +399,64 @@ export function selectEndlessShuffleFromLibrary(
   const unwatched = library.scenes.filter((r) => !watched30d.has(r.id));
   const pool = unwatched.length >= pageSize ? unwatched : library.scenes;
 
+  // Build characteristic tag profile from Favorite Performers' scenes + watched tag weights
+  const favTagCounts = new Map<string, number>();
+  for (const r of library.scenes) {
+    if (!r.isFavoritePerformer) continue;
+    for (const t of r.tags) {
+      const key = t.toLowerCase().trim();
+      if (!key || GENERIC_SCENE_TAGS.has(key)) continue;
+      favTagCounts.set(key, (favTagCounts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const [t, weight] of Object.entries(profile.tagWeights || {})) {
+    const key = t.toLowerCase().trim();
+    if (!key || GENERIC_SCENE_TAGS.has(key)) continue;
+    favTagCounts.set(key, (favTagCounts.get(key) ?? 0) + weight * 2);
+  }
+  const topPerformerTags = new Set(
+    [...favTagCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 24)
+      .map(([tag]) => tag)
+  );
+
   const favPerfScenes = rotateShuffle(
     pool.filter((r) => r.isFavoritePerformer),
     30_000,
     41
   );
-  const studioScenes = rotateShuffle(
-    pool.filter((r) => !r.isFavoritePerformer),
+
+  // Only allow non-favorite-performer scenes that share >= 2 characteristic tags with favorite performers
+  const closeTagScenes = rotateShuffle(
+    pool.filter((r) => {
+      if (r.isFavoritePerformer) return false;
+      if (topPerformerTags.size === 0) return false;
+      let overlap = 0;
+      for (const t of r.tags) {
+        if (topPerformerTags.has(t.toLowerCase().trim())) {
+          overlap++;
+          if (overlap >= 2) return true;
+        }
+      }
+      return false;
+    }),
     30_000,
     43
   );
 
-  // Interleave ~70% Favorite Performers + ~30% Favorite Studios (7:3 ratio)
+  // Interleave ~70% Favorite Performers + ~30% Close-Tag Matches (7:3 ratio)
   let blended: VerifiedSceneRecord[];
-  if (favPerfScenes.length > 0 && studioScenes.length > 0) {
+  if (favPerfScenes.length > 0 && closeTagScenes.length > 0) {
     blended = [];
     let fi = 0;
     let si = 0;
-    while (fi < favPerfScenes.length || si < studioScenes.length) {
+    while (fi < favPerfScenes.length || si < closeTagScenes.length) {
       for (let k = 0; k < 7 && fi < favPerfScenes.length; k++) blended.push(favPerfScenes[fi++]);
-      for (let k = 0; k < 3 && si < studioScenes.length; k++) blended.push(studioScenes[si++]);
+      for (let k = 0; k < 3 && si < closeTagScenes.length; k++) blended.push(closeTagScenes[si++]);
     }
+  } else if (favPerfScenes.length > 0) {
+    blended = favPerfScenes;
   } else {
     blended = rotateShuffle(pool, 30_000, 41);
   }
@@ -398,26 +483,42 @@ export function selectNicheIndieFromLibrary(
   return finalPool.slice(start, start + pageSize).map((r) => r.preview);
 }
 
+/**
+ * Performer Spotlight: MUST spotlight one of the user's Favorite Performers.
+ * Strictly groups only scenes tagged isFavoritePerformer === true (and optionally restricts
+ * to live favoritePerformerIds when provided).
+ */
 export function selectPerformerSpotlightFromLibrary(
   library: VerifiedLibrary,
   page = 1,
-  pageSize = HUB_PAGE_SIZE
+  pageSize = HUB_PAGE_SIZE,
+  favoritePerformerIds?: Set<string>
 ): MetaPreview[] {
-  // Group verified scenes by lead female performer (preferring performers with >= 4 verified scenes)
+  const favScenes = library.scenes.filter((r) => r.isFavoritePerformer);
   const byPerf = new Map<string, VerifiedSceneRecord[]>();
-  for (const r of library.scenes) {
+  for (const r of favScenes) {
     for (const pid of r.performerIds) {
+      if (favoritePerformerIds && favoritePerformerIds.size > 0 && !favoritePerformerIds.has(pid)) {
+        continue;
+      }
       const list = byPerf.get(pid) || [];
       list.push(r);
       byPerf.set(pid, list);
     }
   }
-  const richPerformers = [...byPerf.entries()]
+  let richPerformers = [...byPerf.entries()]
     .filter(([, list]) => list.length >= 4)
     .sort((a, b) => a[0].localeCompare(b[0]));
 
+  // Fallback to any favorite performer with >= 2 verified scenes if none have 4+
+  if (richPerformers.length === 0) {
+    richPerformers = [...byPerf.entries()]
+      .filter(([, list]) => list.length >= 2)
+      .sort((a, b) => a[0].localeCompare(b[0]));
+  }
+
   if (richPerformers.length === 0) return [];
-  // Pick a random spotlight performer rotating every 30s
+  // Pick a random favorite spotlight performer rotating every 30s
   const seed = ((Math.floor(Date.now() / 30_000) * 2654435761) >>> 0) % richPerformers.length;
   const [, chosenScenes] = richPerformers[seed];
   const shuffled = rotateShuffle(chosenScenes, 30_000, 83);

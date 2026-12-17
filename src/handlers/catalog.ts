@@ -8,6 +8,7 @@ import {
   selectDynamicNicheSpotlight,
   selectEndlessShuffleFromLibrary,
   selectHiddenGemsFromLibrary,
+  selectLatestReleasesFromLibrary,
   selectLongScenesFromLibrary,
   selectNicheIndieFromLibrary,
   selectPerformerSpotlightFromLibrary,
@@ -67,6 +68,17 @@ export async function handleCatalog(
   // Accept both 'series' (v2.2.0+) and legacy 'movie' for Scene catalogs during manifest refresh
   const isSceneType = type === 'series' || type === 'movie';
 
+  if (isSceneType && catalogId === 'stash-latest-scenes') {
+    const library = await loadVerifiedLibrary(kv);
+    if (library.scenes.length > 0) {
+      return {
+        metas: asSeriesScenePreviews(selectLatestReleasesFromLibrary(library, page, HUB_PAGE_SIZE)),
+      };
+    }
+    const metas = await metadata.listFavoriteScenes({ page });
+    return { metas: asSeriesScenePreviews(metas) };
+  }
+
   if (isSceneType && catalogId === 'stash-fav-scenes') {
     const metas = await metadata.listFavoriteScenes({ page, genre: extra.genre });
     return { metas: asSeriesScenePreviews(metas) };
@@ -103,10 +115,18 @@ export async function handleCatalog(
   }
 
   if (isSceneType && catalogId === 'stash-performer-spotlight') {
-    const library = await loadVerifiedLibrary(kv);
+    const [library, favPerformers] = await Promise.all([
+      loadVerifiedLibrary(kv),
+      metadata.listFavoritePerformers({ page: 1 }).catch(() => []),
+    ]);
     if (library.scenes.length > 0) {
+      const favIds = new Set(
+        favPerformers.map((p) => p.id.split(':').slice(2).join(':')).filter(Boolean)
+      );
       return {
-        metas: asSeriesScenePreviews(selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE, favIds)
+        ),
       };
     }
     return { metas: [] };
@@ -228,11 +248,13 @@ export async function handleCatalog(
   }
 
   if (type === 'movie' && catalogId === 'tpdb-movies-latest') {
-    const moviesLib = await loadVerifiedMovies(kv);
-    if (moviesLib.movies.length > 0) {
-      return { metas: selectLatestStudioMovies(moviesLib, page, HUB_PAGE_SIZE) };
+    if (!extra.search) {
+      const moviesLib = await loadVerifiedMovies(kv);
+      if (moviesLib.movies.length > 0) {
+        return { metas: selectLatestStudioMovies(moviesLib, page, HUB_PAGE_SIZE) };
+      }
     }
-    const metas = await metadata.listMovies({ page });
+    const metas = await metadata.listMovies({ page, q: extra.search });
     return { metas };
   }
 
