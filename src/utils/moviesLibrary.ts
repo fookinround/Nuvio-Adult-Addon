@@ -48,7 +48,7 @@ const INHERENTLY_MATURE_STUDIO_IDS = new Set<string>(
 const MOVIES_LIBRARY_KEY = 'verified_movies_v1';
 const MAX_VERIFIED_MOVIES = 1000;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
-const MIN_FULL_MOVIE_BYTES = 400 * 1024 ** 2; // 400 MB floor (blocks single-scene clips via title regex + size)
+const MIN_FULL_MOVIE_BYTES = 0.8 * 1024 ** 3; // 0.8 GB floor to exclude single-scene clips
 const MAX_DAILY_MOVIE_CACHE = 100;
 const STALLED_CACHE_MS = 45 * 60 * 1000;
 
@@ -95,9 +95,8 @@ export function isFullMovieCandidate(hit: IndexerResult): boolean {
   if (SINGLE_SCENE_REGEX.test(hit.title)) return false;
   if (hit.sizeBytes > 0) {
     if (hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
-    // Reject short single-scene clips disguised as high-res 1080p (<700 MB) or 4K (<1.5 GB)
+    // Reject short single-scene clips disguised as 4K (<1.5 GB)
     if (hit.resolution === '2160p' && hit.sizeBytes < 1.5 * 1024 ** 3) return false;
-    if (hit.resolution === '1080p' && hit.sizeBytes < 700 * 1024 ** 2) return false;
   }
   return true;
 }

@@ -266,9 +266,8 @@ export async function handleStream(
         if (r.matchScore < 45) return false;
         if (SINGLE_SCENE_REGEX.test(r.title)) return false;
         if (r.sizeBytes > 0) {
-          if (r.sizeBytes < 400 * 1024 ** 2) return false;
+          if (r.sizeBytes < 0.8 * 1024 ** 3) return false;
           if (r.resolution === '2160p' && r.sizeBytes < 1.5 * 1024 ** 3) return false;
-          if (r.resolution === '1080p' && r.sizeBytes < 700 * 1024 ** 2) return false;
         }
         return true;
       })
