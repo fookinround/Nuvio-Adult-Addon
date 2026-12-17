@@ -511,9 +511,27 @@ export async function runMovieHarvest(
     lib.pendingCache = stillPending;
   }
 
-  const sources: MovieHarvestSource[] = opts.siteId
+  let sources: MovieHarvestSource[] = opts.siteId
     ? [{ key: `site:${opts.siteId}`, label: opts.siteId, siteId: opts.siteId }]
     : buildMovieHarvestSources(profile);
+
+  // Live-sync any newly liked studios from ThePornDB /favourites
+  if (!opts.siteId) {
+    const liveFavs = await tpdb.getFavourites().catch(() => ({ sites: [], performers: [], scenes: [], movies: [] }));
+    const existingSourceKeys = new Set(sources.map((s) => s.key));
+    const extraSites: MovieHarvestSource[] = [];
+    for (const siteId of liveFavs.sites) {
+      const key = `site:${siteId}`;
+      if (!existingSourceKeys.has(key)) {
+        existingSourceKeys.add(key);
+        extraSites.push({ key, label: `TPDB Fav Site ${siteId}`, siteId });
+      }
+    }
+    if (extraSites.length > 0) {
+      // Place newly liked TPDB studios right at the front alongside the 6 core studios
+      sources = [...extraSites, ...sources];
+    }
+  }
 
   const existingIds = new Set([
     ...lib.movies.map((m) => m.id),

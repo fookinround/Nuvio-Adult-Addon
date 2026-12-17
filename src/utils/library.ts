@@ -5,8 +5,13 @@ import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { buildSearchQueryWaves } from '../indexers/queryBuilder';
 import { searchKnaben } from '../indexers/torrents';
 import { isAllowedMediaItem, isFemaleGender } from '../providers/filters';
-import { buildAddonId, mediaItemToMetaPreview } from '../providers/metadata';
+import {
+  buildAddonId,
+  mediaItemToMetaPreview,
+  normalizeSceneDedupKey,
+} from '../providers/metadata';
 import { StashDbClient } from '../providers/stashdb';
+import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
@@ -827,6 +832,96 @@ export async function runBackgroundHarvest(
     .catch(() => []);
   const favPerfIds = new Set(favPerformers.map((p) => p.id));
 
+  const existingTitles = new Set(
+    library.scenes
+      .map((s) => normalizeSceneDedupKey(s.preview.name))
+      .filter((k) => k.length >= 6)
+  );
+
+  // Live-sync scenes from ThePornDB /favourites (liked performers, studios, and scenes)
+  const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
+  const tpdbQuota = tpdb.isConfigured ? Math.max(4, Math.floor(maxProbes / 2)) : 0;
+  if (tpdb.isConfigured && tpdbQuota > 0) {
+    const tpdbFavs = await tpdb.getFavourites().catch(() => ({
+      sites: [],
+      performers: [],
+      scenes: [],
+      movies: [],
+    }));
+    const tpdbCandidates: Array<{ item: NormalizedMediaItem; isFavPerf: boolean }> = [];
+
+    // 1. Any directly favourited scenes on TPDB
+    if (tpdbFavs.scenes.length > 0) {
+      const directScenes = await Promise.all(
+        tpdbFavs.scenes.slice(0, 8).map((id) => tpdb.getScene(id).catch(() => null))
+      );
+      for (const s of directScenes) {
+        if (s) tpdbCandidates.push({ item: s, isFavPerf: true });
+      }
+    }
+
+    // 2. Rotate across favourited TPDB performers (3 per run) & favourited TPDB studios (2 per run)
+    const tick = Math.floor(now / 60_000);
+    if (tpdbFavs.performers.length > 0) {
+      const perfStart = tick % tpdbFavs.performers.length;
+      const pickedPerfs: string[] = [];
+      for (let i = 0; i < Math.min(3, tpdbFavs.performers.length); i++) {
+        pickedPerfs.push(tpdbFavs.performers[(perfStart + i) % tpdbFavs.performers.length]);
+      }
+      const perfLists = await Promise.all(
+        pickedPerfs.map((pid) => tpdb.listScenes({ performerId: pid, page: 1, perPage: 25 }).catch(() => []))
+      );
+      for (const list of perfLists) {
+        for (const s of list) tpdbCandidates.push({ item: s, isFavPerf: true });
+      }
+    }
+
+    if (tpdbFavs.sites.length > 0) {
+      const siteStart = tick % tpdbFavs.sites.length;
+      const pickedSites: string[] = [];
+      for (let i = 0; i < Math.min(2, tpdbFavs.sites.length); i++) {
+        pickedSites.push(tpdbFavs.sites[(siteStart + i) % tpdbFavs.sites.length]);
+      }
+      const siteLists = await Promise.all(
+        pickedSites.map((sid) => tpdb.listScenes({ siteId: sid, page: 1, perPage: 25 }).catch(() => []))
+      );
+      for (const list of siteLists) {
+        for (const s of list) tpdbCandidates.push({ item: s, isFavPerf: false });
+      }
+    }
+
+    for (let i = 0; i < tpdbCandidates.length && toProbe.length < tpdbQuota; i++) {
+      const { item, isFavPerf } = tpdbCandidates[i];
+      if (item.date && item.date > today) continue;
+      if (
+        !isAllowedMediaItem(item, config.contentFilter, {
+          minYear: 2012,
+          isFavoritePerformer: isFavPerf,
+        })
+      ) {
+        continue;
+      }
+      const addonId = buildAddonId(item.source, item.kind, item.id);
+      const titleKey = normalizeSceneDedupKey(item.title);
+      if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+      if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
+
+      const { wave1, wave2 } = buildSearchQueryWaves(item);
+      const queries = [...wave1, ...wave2].slice(0, 3);
+      if (queries.length === 0) continue;
+
+      existingIds.add(addonId);
+      if (titleKey.length >= 6) existingTitles.add(titleKey);
+      toProbe.push({
+        item,
+        addonId,
+        popScore: Math.max(30, 92 - Math.floor(i * 1.1)),
+        queries,
+        isFavPerf,
+      });
+    }
+  }
+
   if ((cursor.mode ?? 'PERFORMER_DEEP') === 'PERFORMER_DEEP' && favPerformers.length > 0) {
     let pIdx = cursor.performerIndex ?? 0;
     for (let step = 0; step < 3 && toProbe.length < maxProbes; step++) {
@@ -847,13 +942,16 @@ export async function runBackgroundHarvest(
           continue;
         }
         const addonId = buildAddonId(item.source, item.kind, item.id);
+        const titleKey = normalizeSceneDedupKey(item.title);
         if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+        if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
 
         const { wave1, wave2 } = buildSearchQueryWaves(item);
         const queries = [...wave1, ...wave2].slice(0, 3);
         if (queries.length === 0) continue;
 
         existingIds.add(addonId);
+        if (titleKey.length >= 6) existingTitles.add(titleKey);
         toProbe.push({
           item,
           addonId,
@@ -897,13 +995,16 @@ export async function runBackgroundHarvest(
         continue;
       }
       const addonId = buildAddonId(item.source, item.kind, item.id);
+      const titleKey = normalizeSceneDedupKey(item.title);
       if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+      if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
 
       const { wave1, wave2 } = buildSearchQueryWaves(item);
       const queries = [...wave1, ...wave2].slice(0, 2);
       if (queries.length === 0) continue;
 
       existingIds.add(addonId);
+      if (titleKey.length >= 6) existingTitles.add(titleKey);
       toProbe.push({
         item,
         addonId,
@@ -1124,14 +1225,17 @@ export async function runBackgroundHarvest(
     rejected++;
   }
 
-  // Merge newly verified scenes at front, deduplicate, and cap at MAX_LIBRARY_SCENES (1,500)
+  // Merge newly verified scenes at front, deduplicate across StashDB & TPDB by ID + normalized title, and cap at MAX_LIBRARY_SCENES (1,500)
   const seenFinal = new Set<string>();
+  const seenFinalTitles = new Set<string>();
   const mergedScenes: VerifiedSceneRecord[] = [];
   for (const s of [...newlyVerified, ...library.scenes]) {
-    if (!seenFinal.has(s.id)) {
-      seenFinal.add(s.id);
-      mergedScenes.push(s);
-    }
+    if (seenFinal.has(s.id)) continue;
+    const titleKey = normalizeSceneDedupKey(s.preview.name);
+    if (titleKey.length >= 6 && seenFinalTitles.has(titleKey)) continue;
+    seenFinal.add(s.id);
+    if (titleKey.length >= 6) seenFinalTitles.add(titleKey);
+    mergedScenes.push(s);
   }
 
   library.scenes = mergedScenes.slice(0, MAX_LIBRARY_SCENES);

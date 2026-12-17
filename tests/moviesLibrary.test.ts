@@ -130,3 +130,42 @@ describe('isFullMovieCandidate', () => {
     ).toBe(true);
   });
 });
+
+import { dedupeMediaItems } from '../src/providers/metadata';
+
+describe('dedupeMediaItems (StashDB + ThePornDB cross-provider)', () => {
+  it('collapses identical scenes from StashDB and ThePornDB into a single entry', () => {
+    const items: NormalizedMediaItem[] = [
+      {
+        id: 'tpdb-1',
+        source: 'tpdb',
+        kind: 'scene',
+        title: 'Mature MILF Afternoon Fun',
+        date: '2025-04-01',
+        performers: [{ id: '1', source: 'tpdb', name: 'Camilla Creampie', gender: 'FEMALE' }],
+        tags: ['MILF'],
+      },
+      {
+        id: 'stash-1',
+        source: 'stash',
+        kind: 'scene',
+        title: 'Mature MILF Afternoon Fun!',
+        date: '2025-04-01',
+        performers: [{ id: '2', source: 'stash', name: 'Camilla Creampie', gender: 'FEMALE' }],
+        tags: ['MILF'],
+      },
+      {
+        id: 'stash-2',
+        source: 'stash',
+        kind: 'scene',
+        title: 'Different Scene Title',
+        date: '2025-04-02',
+        performers: [],
+        tags: ['Mature'],
+      },
+    ];
+    const deduped = dedupeMediaItems(items);
+    expect(deduped).toHaveLength(2);
+    expect(deduped.map((d) => d.id)).toEqual(['tpdb-1', 'stash-2']);
+  });
+});

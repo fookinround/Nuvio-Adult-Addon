@@ -118,6 +118,43 @@ export function normalizeMovieTitleKey(title: string): string {
     .trim();
 }
 
+/**
+ * Cross-provider scene deduplication key (normalizes title across StashDB and ThePornDB
+ * so identical scenes from both databases never appear twice).
+ */
+export function normalizeSceneDedupKey(title: string): string {
+  return cleanSceneTitle(title)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function dedupeMediaItems(items: NormalizedMediaItem[]): NormalizedMediaItem[] {
+  const seenKeys = new Set<string>();
+  const seenDatePerformer = new Set<string>();
+  const out: NormalizedMediaItem[] = [];
+
+  for (const item of items) {
+    const titleKey = normalizeSceneDedupKey(item.title);
+    if (titleKey.length >= 6 && seenKeys.has(titleKey)) continue;
+
+    // Also catch near-identical titles on the same release date with the same lead female performer
+    const leadFemale = femaleOnlyPerformers(item.performers)[0]?.name
+      ?.toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const dpKey =
+      item.date && leadFemale && titleKey.length >= 4
+        ? `${item.date}|${leadFemale}|${titleKey.slice(0, 14)}`
+        : '';
+    if (dpKey && seenDatePerformer.has(dpKey)) continue;
+
+    if (titleKey.length >= 6) seenKeys.add(titleKey);
+    if (dpKey) seenDatePerformer.add(dpKey);
+    out.push(item);
+  }
+  return out;
+}
+
 function femaleOnlyPerformers(performers: NormalizedPerformer[]): NormalizedPerformer[] {
   const females = performers.filter((p) => !p.gender || isFemaleGender(p.gender));
   return females;
@@ -898,41 +935,69 @@ export class MetadataService {
     const filter = this.config.contentFilter;
     const femaleOnly = filter === 'straight';
     const page = opts.page ?? 1;
-    const poolCacheKey = `v6:fav:performers:pool:${filter}`;
+    const poolCacheKey = `v7:fav:performers:pool:dual:${filter}`;
 
-    const pool = await withEdgeCache<MetaPreview[]>(poolCacheKey, 300, async () => {
-      if (!this.stash.isConfigured) return [];
-      try {
-        const firstPage = await this.stash.listPerformers({
-          page: 1,
-          perPage: 100,
-          femaleOnly,
-          isFavorite: true,
-        });
-        let all = firstPage;
-        if (firstPage.length >= 100) {
-          const secondPage = await this.stash
-            .listPerformers({
-              page: 2,
+    // 60s edge cache so newly liked performers on StashDB or ThePornDB appear live
+    const pool = await withEdgeCache<MetaPreview[]>(poolCacheKey, 60, async () => {
+      const [stashPerformers, tpdbPerformers] = await Promise.all([
+        (async () => {
+          if (!this.stash.isConfigured) return [];
+          try {
+            const firstPage = await this.stash.listPerformers({
+              page: 1,
               perPage: 100,
               femaleOnly,
               isFavorite: true,
-            })
-            .catch(() => []);
-          const seen = new Set(all.map((p) => p.id));
-          for (const p of secondPage) {
-            if (!seen.has(p.id)) {
-              seen.add(p.id);
-              all.push(p);
+            });
+            let all = firstPage;
+            if (firstPage.length >= 100) {
+              const secondPage = await this.stash
+                .listPerformers({
+                  page: 2,
+                  perPage: 100,
+                  femaleOnly,
+                  isFavorite: true,
+                })
+                .catch(() => []);
+              const seen = new Set(all.map((p) => p.id));
+              for (const p of secondPage) {
+                if (!seen.has(p.id)) {
+                  seen.add(p.id);
+                  all.push(p);
+                }
+              }
             }
+            return all;
+          } catch {
+            return [];
           }
-        }
-        return all
-          .filter((p) => isAllowedPerformer(p, filter))
-          .map(performerToMetaPreview);
-      } catch {
-        return [];
+        })(),
+        (async () => {
+          if (!this.tpdb.isConfigured) return [];
+          try {
+            const favs = await this.tpdb.getFavourites();
+            const fetched = await Promise.all(
+              favs.performers.slice(0, 40).map((id) => this.tpdb.getPerformer(id).catch(() => null))
+            );
+            return fetched.filter((p): p is NormalizedPerformer => Boolean(p));
+          } catch {
+            return [];
+          }
+        })(),
+      ]);
+
+      // Deduplicate by normalized performer name (preferring StashDB entry if present in both)
+      const seenNames = new Set<string>();
+      const merged: NormalizedPerformer[] = [];
+      for (const p of [...stashPerformers, ...tpdbPerformers]) {
+        if (!isAllowedPerformer(p, filter)) continue;
+        const nameKey = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!nameKey || seenNames.has(nameKey)) continue;
+        seenNames.add(nameKey);
+        merged.push(p);
       }
+
+      return merged.map(performerToMetaPreview);
     });
 
     if (pool.length === 0) return [];
@@ -956,25 +1021,48 @@ export class MetadataService {
 
   async listFavoriteStudios(opts: { page?: number }): Promise<MetaPreview[]> {
     const filter = this.config.contentFilter;
-    const cacheKey = `v4:fav:studios:az:${filter}:${opts.page ?? 1}`;
+    const page = opts.page ?? 1;
+    const cacheKey = `v5:fav:studios:dual:az:${filter}`;
 
-    return withEdgeCache(cacheKey, 300, async () => {
-      if (!this.stash.isConfigured) return [];
-      try {
-        const items = await this.stash.listStudios({
-          page: opts.page,
-          perPage: 50,
-          isFavorite: true,
-        });
-        return items
-          .filter((s) => isAllowedStudio(s, filter))
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .slice(0, 25)
-          .map(siteToMetaPreview);
-      } catch {
-        return [];
+    // 60s edge cache so newly liked studios on StashDB or ThePornDB appear live
+    const allStudios = await withEdgeCache<MetaPreview[]>(cacheKey, 60, async () => {
+      const [stashStudios, tpdbStudios] = await Promise.all([
+        this.stash.isConfigured
+          ? this.stash
+              .listStudios({ page: 1, perPage: 100, isFavorite: true })
+              .catch(() => [])
+          : Promise.resolve([]),
+        (async () => {
+          if (!this.tpdb.isConfigured) return [];
+          try {
+            const favs = await this.tpdb.getFavourites();
+            const fetched = await Promise.all(
+              favs.sites.slice(0, 30).map((id) => this.tpdb.getSite(id).catch(() => null))
+            );
+            return fetched.filter((s): s is NormalizedSite => Boolean(s));
+          } catch {
+            return [];
+          }
+        })(),
+      ]);
+
+      const seenNames = new Set<string>();
+      const merged: NormalizedSite[] = [];
+      for (const s of [...stashStudios, ...tpdbStudios]) {
+        if (!isAllowedStudio(s, filter)) continue;
+        const nameKey = s.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!nameKey || seenNames.has(nameKey)) continue;
+        seenNames.add(nameKey);
+        merged.push(s);
       }
+
+      return merged
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(siteToMetaPreview);
     });
+
+    const start = (page - 1) * 25;
+    return allStudios.slice(start, start + 25);
   }
 
   async listScenes(opts: { page?: number; q?: string; genre?: string }): Promise<MetaPreview[]> {
@@ -982,42 +1070,36 @@ export class MetadataService {
     const sort = this.resolveStashSort(opts.genre);
     const isSortGenre = ['trending', 'popular', 'latest'].includes(opts.genre?.toLowerCase() || '');
     const studioOrNiche = isSortGenre ? undefined : opts.genre;
-    const cacheKey = `v4:catalog:scenes:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
+    const cacheKey = `v5:catalog:scenes:dual:${filter}:${sort}:${opts.page ?? 1}:${opts.q ?? ''}:${studioOrNiche ?? ''}`;
 
-    return withEdgeCache(cacheKey, 900, async () => {
+    return withEdgeCache(cacheKey, 600, async () => {
       const query = [studioOrNiche, opts.q].filter(Boolean).join(' ').trim() || undefined;
-      if (this.tpdb.isConfigured) {
-        try {
-          const items = await this.tpdb.listScenes({ page: opts.page, perPage: 40, q: query });
-          const allowed = items
-            .filter((item) => isAllowedMediaItem(item, filter, HOME_FILTER_OPTS))
-            .slice(0, 25);
-          if (allowed.length > 0) return allowed.map(mediaItemToMetaPreview);
-        } catch {
-          // Fall through to StashDB
-        }
-      }
-      if (this.useStashFallback) {
-        const items = await this.stash.listScenes({
-          page: opts.page,
-          perPage: 60,
-          q: query,
-          sort,
-        });
-        const today = new Date().toISOString().slice(0, 10);
-        const filtered = items.filter(
-          (item) =>
-            (!item.date || item.date <= today) &&
-            isAllowedMediaItem(item, filter, HOME_FILTER_OPTS)
-        );
-        // For explicit search or 'DATE' sort, keep chronological/relevance order; otherwise apply taste boost
-        const ordered =
-          query || sort === 'DATE'
-            ? capPerformerRepetition(filtered, 2).slice(0, 25)
-            : this.filterAndBoostHomeScenes(items, filter);
-        return ordered.map(mediaItemToMetaPreview);
-      }
-      return [];
+      const today = new Date().toISOString().slice(0, 10);
+
+      const [tpdbItems, stashItems] = await Promise.all([
+        this.tpdb.isConfigured
+          ? this.tpdb.listScenes({ page: opts.page, perPage: 25, q: query }).catch(() => [])
+          : Promise.resolve([]),
+        this.useStashFallback
+          ? this.stash
+              .listScenes({ page: opts.page, perPage: 40, q: query, sort })
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      // Interleave TPDB + StashDB and deduplicate across both databases
+      const combined = dedupeMediaItems([...tpdbItems, ...stashItems]).filter(
+        (item) =>
+          (!item.date || item.date <= today) &&
+          isAllowedMediaItem(item, filter, HOME_FILTER_OPTS)
+      );
+
+      const ordered =
+        query || sort === 'DATE'
+          ? capPerformerRepetition(combined, 2).slice(0, 25)
+          : this.filterAndBoostHomeScenes(combined, filter);
+
+      return ordered.map(mediaItemToMetaPreview);
     });
   }
 

@@ -71,7 +71,7 @@ function extractImageUrl(val?: string | TpdbImageObj | null): string | undefined
 
 function normalizeSite(raw?: TpdbSiteRaw | null): NormalizedSite | undefined {
   if (!raw || !raw.name) return undefined;
-  const id = String(raw.uuid || raw.id || raw.name);
+  const id = String(raw.id ?? raw.uuid ?? raw.name);
   return {
     id,
     source: 'tpdb',
@@ -85,7 +85,7 @@ function normalizeSite(raw?: TpdbSiteRaw | null): NormalizedSite | undefined {
 
 function normalizePerformer(raw: TpdbPerformerRaw): NormalizedPerformer {
   const parent = raw.parent;
-  const id = String(parent?.id || raw.id || raw._id || raw.slug || raw.name || 'unknown');
+  const id = String(raw._id ?? parent?.id ?? raw.id ?? raw.slug ?? raw.name ?? 'unknown');
   const name = parent?.name || raw.name || 'Unknown Performer';
   const image = parent?.image || raw.image || raw.face || undefined;
   const bio = parent?.bio || raw.bio || undefined;
@@ -172,6 +172,48 @@ export class TpdbClient {
     return (await res.json()) as T;
   }
 
+  async getFavourites(): Promise<{
+    sites: string[];
+    performers: string[];
+    scenes: string[];
+    movies: string[];
+  }> {
+    if (!this.isConfigured) return { sites: [], performers: [], scenes: [], movies: [] };
+    try {
+      const res = await this.request<{
+        data?: {
+          site?: Array<number | string>;
+          performer?: Array<number | string>;
+          scene?: Array<number | string>;
+          movie?: Array<number | string>;
+        };
+      }>('/favourites');
+      const d = res.data || {};
+      return {
+        sites: Array.isArray(d.site) ? d.site.map(String) : [],
+        performers: Array.isArray(d.performer) ? d.performer.map(String) : [],
+        scenes: Array.isArray(d.scene) ? d.scene.map(String) : [],
+        movies: Array.isArray(d.movie) ? d.movie.map(String) : [],
+      };
+    } catch {
+      return { sites: [], performers: [], scenes: [], movies: [] };
+    }
+  }
+
+  async resolvePerformerNumericId(idOrUuid: string): Promise<string | undefined> {
+    if (/^\d+$/.test(idOrUuid)) return idOrUuid;
+    try {
+      const data = await this.request<{ data?: TpdbPerformerRaw }>(
+        `/performers/${encodeURIComponent(idOrUuid)}`
+      );
+      if (data.data?._id !== undefined) return String(data.data._id);
+      if (data.data?.id !== undefined) return String(data.data.id);
+    } catch {
+      // Ignore
+    }
+    return idOrUuid;
+  }
+
   async listScenes(opts: {
     page?: number;
     perPage?: number;
@@ -180,13 +222,16 @@ export class TpdbClient {
     performerId?: string;
     orderBy?: string;
   } = {}): Promise<NormalizedMediaItem[]> {
+    const [numericSiteId, numericPerformerId] = await Promise.all([
+      opts.siteId ? this.resolveSiteNumericId(opts.siteId) : Promise.resolve(undefined),
+      opts.performerId ? this.resolvePerformerNumericId(opts.performerId) : Promise.resolve(undefined),
+    ]);
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/scenes', {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
-      site_id: opts.siteId,
-      performer_id: opts.performerId,
-      orderBy: opts.orderBy ?? 'date',
+      site_id: numericSiteId,
+      performer_id: numericPerformerId,
     });
     return (data.data || []).map((item) => normalizeMediaItem(item, 'scene'));
   }
@@ -252,7 +297,7 @@ export class TpdbClient {
   async listJav(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedMediaItem[]> {
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/jav', {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
     });
     return (data.data || []).map((item) => normalizeMediaItem(item, 'jav'));
@@ -270,7 +315,7 @@ export class TpdbClient {
   async listPerformers(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedPerformer[]> {
     const data = await this.request<{ data?: TpdbPerformerRaw[] }>('/performers', {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
     });
     return (data.data || []).map(normalizePerformer);
@@ -290,7 +335,7 @@ export class TpdbClient {
   async listSites(opts: { page?: number; perPage?: number; q?: string } = {}): Promise<NormalizedSite[]> {
     const data = await this.request<{ data?: TpdbSiteRaw[] }>('/sites', {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
     });
     return (data.data || [])
