@@ -326,8 +326,8 @@ export default {
     const config = resolveConfig(env, {});
     ctx.waitUntil(
       Promise.all([
-        runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 18 }),
-        runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 8 }),
+        runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 12 }),
+        runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 14 }),
       ])
     );
   },

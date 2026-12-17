@@ -18,4 +18,4 @@ binding = "ADDON_PREFS"
 id = "7acaf1b406f14f239af14909c46ef245"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/5 * * * *"]

@@ -34,6 +34,16 @@ export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
 ] as const;
 
+/** High-availability mature/busty DVD studios (strictly filtered through isMatureFullMovie). */
+export const BONUS_DVD_STUDIOS = [
+  { numericId: '130', name: 'Naughty America' },
+  { numericId: '92', name: 'Brazzers' },
+  { numericId: '4635', name: "Devil's Film" },
+  { numericId: '1287', name: 'Zero Tolerance' },
+  { numericId: '4611', name: 'Evil Angel' },
+  { numericId: '263', name: 'Sweetheart Video' },
+] as const;
+
 const FAVORITE_STUDIO_NAMES = new Set(FAVORITE_MOVIE_STUDIOS.map((s) => s.name.toLowerCase()));
 const FAVORITE_STUDIO_IDS = new Set<string>(
   FAVORITE_MOVIE_STUDIOS.flatMap((s) => [s.uuid, s.numericId])
@@ -46,10 +56,10 @@ const INHERENTLY_MATURE_STUDIO_IDS = new Set<string>(
 );
 
 const MOVIES_LIBRARY_KEY = 'verified_movies_v1';
-const MAX_VERIFIED_MOVIES = 400;
+const MAX_VERIFIED_MOVIES = 1000;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
 const MIN_FULL_MOVIE_BYTES = 400 * 1024 ** 2; // 400 MB floor (blocks single-scene clips via title regex + size)
-const MAX_DAILY_MOVIE_CACHE = 10;
+const MAX_DAILY_MOVIE_CACHE = 25;
 const STALLED_CACHE_MS = 45 * 60 * 1000;
 const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of)\b/i;
 
@@ -173,6 +183,14 @@ export function buildMovieHarvestSources(profile: TasteProfile): MovieHarvestSou
 
   for (const q of CORE_MATURE_QUERIES) {
     addQuery(q);
+  }
+
+  for (const studio of BONUS_DVD_STUDIOS) {
+    sources.push({
+      key: `site:${studio.numericId}`,
+      label: studio.name,
+      siteId: studio.numericId,
+    });
   }
 
   return sources;
@@ -729,30 +747,45 @@ export async function runMovieHarvest(
       const batch = easynewsMisses.slice(i, i + INDEXER_BATCH);
       const batchRes = await Promise.all(
         batch.map(async (entry) => {
-          const q = entry.queries[0];
-          const [knaben, apibay, solid, bitsearch, ...nzbLists] = await Promise.all([
-            searchKnaben(q, entry.item).catch(() => []),
-            searchApibay(q, entry.item).catch(() => []),
-            searchSolidtorrents(q, entry.item).catch(() => []),
-            searchBitsearch(q, entry.item).catch(() => []),
-            ...newznabIndexers.map((idx) => searchNewznab(idx, q, entry.item).catch(() => [])),
-          ]);
+          const runQuery = async (q: string) => {
+            const [knaben, apibay, solid, bitsearch, ...nzbLists] = await Promise.all([
+              searchKnaben(q, entry.item).catch(() => []),
+              searchApibay(q, entry.item).catch(() => []),
+              searchSolidtorrents(q, entry.item).catch(() => []),
+              searchBitsearch(q, entry.item).catch(() => []),
+              ...newznabIndexers.map((idx) => searchNewznab(idx, q, entry.item).catch(() => [])),
+            ]);
+            return {
+              torrents: [...knaben, ...apibay, ...solid, ...bitsearch],
+              nzbs: nzbLists.flat(),
+            };
+          };
+
+          let primary = await runQuery(entry.queries[0]);
           const seenHash = new Set<string>();
           const validTorrents: IndexerResult[] = [];
-          for (const h of [...knaben, ...apibay, ...solid, ...bitsearch]) {
-            if (!h.infoHash || !isFullMovieCandidate(h)) continue;
-            const hash = h.infoHash.toLowerCase();
-            if (seenHash.has(hash)) continue;
-            seenHash.add(hash);
-            validTorrents.push(h);
-          }
-          validTorrents.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0) || b.matchScore - a.matchScore);
-          const validTorrentHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
+          const collectTorrents = (list: IndexerResult[]) => {
+            for (const h of list) {
+              if (!h.infoHash || !isFullMovieCandidate(h)) continue;
+              const hash = h.infoHash.toLowerCase();
+              if (seenHash.has(hash)) continue;
+              seenHash.add(hash);
+              validTorrents.push(h);
+            }
+          };
+          collectTorrents(primary.torrents);
+          let validNzbs = primary.nzbs.filter((h) => isFullMovieCandidate(h) && Boolean(h.downloadUrl));
 
-          const validNzbs = nzbLists
-            .flat()
-            .filter((h) => isFullMovieCandidate(h) && Boolean(h.downloadUrl))
-            .sort((a, b) => b.matchScore - a.matchScore);
+          // Fallback to 2nd query variant (e.g. zero-padded volume or studio+title) if 1st query had 0 hits
+          if (validTorrents.length === 0 && validNzbs.length === 0 && entry.queries[1]) {
+            const fallback = await runQuery(entry.queries[1]);
+            collectTorrents(fallback.torrents);
+            validNzbs = fallback.nzbs.filter((h) => isFullMovieCandidate(h) && Boolean(h.downloadUrl));
+          }
+
+          validTorrents.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0) || b.matchScore - a.matchScore);
+          validNzbs.sort((a, b) => b.matchScore - a.matchScore);
+          const validTorrentHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
           const validUsenetHashes = validNzbs
             .map((h) => h.cacheHash?.toLowerCase())
             .filter((h): h is string => Boolean(h));
@@ -777,7 +810,7 @@ export async function runMovieHarvest(
       : [new Set<string>(), new Set<string>()];
 
     let rdProbesThisRun = 0;
-    const MAX_RD_PROBES_PER_RUN = 5;
+    const MAX_RD_PROBES_PER_RUN = 8;
 
     for (const { entry, validTorrents, validTorrentHashes, validNzbs, validUsenetHashes } of candidateLists) {
       const hasCachedTorbox =
@@ -829,7 +862,7 @@ export async function runMovieHarvest(
             isFavoriteMovieStudio(entry.item) &&
             (bestTorrent.seeders ?? 0) >= 1 &&
             lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
-            queuedForCache < 2 &&
+            queuedForCache < 3 &&
             info &&
             !['error', 'dead', 'virus', 'magnet_error'].includes(info.status)
           ) {
@@ -858,7 +891,7 @@ export async function runMovieHarvest(
         useTorbox &&
         isFavoriteMovieStudio(entry.item) &&
         lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
-        queuedForCache < 2
+        queuedForCache < 3
       ) {
         // Quietly auto-cache rare uncached favorite-studio movie into TorBox (Usenet NZB first since it's fast, then seeded torrent)
         let queued = false;
