@@ -401,11 +401,11 @@ export async function handleStream(
     }
   }
 
-  // Balanced Top 20: AU/APAC CDNs first — TorBox Cached #1 -> Real-Debrid #2 -> Easynews (LAX) #3
+  // Balanced Top 20: TorBox Cached #1 (0.10s) -> Easynews LAX #2 (0.30s instant) -> Real-Debrid #3
   const topTorbox = torboxStreams.slice(0, 6);
-  const topRd = rdStreams.slice(0, 6);
-  const topEasynews = easynewsStreams.slice(0, 8);
-  const instantStreams = [...topTorbox, ...topRd, ...topEasynews].slice(0, 20);
+  const topEasynews = easynewsStreams.slice(0, 9);
+  const topRd = rdStreams.slice(0, 5);
+  const instantStreams = [...topTorbox, ...topEasynews, ...topRd].slice(0, 20);
 
   // Pre-resolve the #1 TorBox Cached CDN URL in background so tapping Play redirects in < 30ms
   const firstTorboxCandidate = ranked.find(

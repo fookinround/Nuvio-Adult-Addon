@@ -1,4 +1,4 @@
-import { pickRdVideoFile, RealDebridClient } from '../debrid/realdebrid';
+import { RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, pickMainVideoFile, TorBoxClient } from '../debrid/torbox';
 import { resolveEasynewsDirectUrl } from '../indexers/easynews';
 import type { ResolvedConfig } from '../types/config';
@@ -182,9 +182,7 @@ export async function handleResolve(opts: {
       if (!rdId) {
         if (!payload.magnet) return { status: 400, message: 'Missing magnet link' };
         rdId = await rd.addMagnet(payload.magnet);
-        const initialInfo = await rd.getTorrentInfo(rdId);
-        const videoFile = pickRdVideoFile(initialInfo.files);
-        await rd.selectFiles(rdId, videoFile ? String(videoFile.id) : 'all');
+        await rd.selectFiles(rdId, 'all');
       }
 
       for (let attempt = 0; attempt < maxPolls; attempt++) {
