@@ -290,7 +290,7 @@ export async function runMovieHarvest(
     try {
       rawPage = await tpdb.listMovies({
         page: currentPage,
-        perPage: 50,
+        perPage: 25,
         siteId: src.siteId,
         q: src.q,
       });
@@ -301,7 +301,7 @@ export async function runMovieHarvest(
       continue;
     }
 
-    const reachedEnd = rawPage.length < 50;
+    const reachedEnd = rawPage.length < 25;
     let pickedFromSource = 0;
     for (const item of rawPage) {
       if (toProbe.length >= maxProbes || pickedFromSource >= perSourceCap) break;

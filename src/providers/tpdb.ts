@@ -233,7 +233,7 @@ export class TpdbClient {
     const numericSiteId = opts.siteId ? await this.resolveSiteNumericId(opts.siteId) : undefined;
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/movies', {
       page: opts.page ?? 1,
-      per_page: opts.perPage ?? 25,
+      per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
       site_id: numericSiteId,
     });
