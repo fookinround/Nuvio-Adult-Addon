@@ -1028,7 +1028,8 @@ export async function runBackgroundHarvest(
   // Strictly gated by: allowed mature/busty tags ONLY + zero youth/crossover tags + TorBox/Easynews-verified
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
   const AVALON_SITE_UUID = '07de19c6-bb04-47a5-8250-54c289efcdc5';
-  const tpdbFavSiteIds = new Set<string>(['8061', AVALON_SITE_UUID]);
+  // 8061 = onlytaboo Studio, 5683 = Lacey Starr (performer-site ad829cbf-9189-416b-a7b2-0a6d69c5b14b)
+  const tpdbFavSiteIds = new Set<string>(['8061', '5683', AVALON_SITE_UUID]);
   if (tpdb.isConfigured && toProbe.length < maxProbes) {
     const tpdbFavs = await tpdb.getFavourites().catch(() => ({
       sites: [],

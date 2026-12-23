@@ -358,4 +358,15 @@ export class TpdbClient {
       return null;
     }
   }
+
+  async getPerformerSite(id: string): Promise<Record<string, unknown> | null> {
+    try {
+      const data = await this.request<{ data?: Record<string, unknown> }>(
+        `/performer-sites/${encodeURIComponent(id)}`
+      );
+      return data.data ?? null;
+    } catch {
+      return null;
+    }
+  }
 }

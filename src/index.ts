@@ -327,6 +327,40 @@ app.get('/:config/admin/library-status', async (c) => {
   });
 });
 
+app.get('/:config/admin/tpdb-lookup', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const id = (c.req.query('id') || '').trim();
+  const kind = (c.req.query('type') || 'performer-sites').trim();
+  if (!id) return c.json({ error: 'missing id' }, 400);
+  const { TpdbClient } = await import('./providers/tpdb');
+  const tpdb = new TpdbClient(auth.config.tpdbBaseUrl, auth.config.tpdbApiKey);
+  if (kind === 'performer-sites') {
+    const data = await tpdb.getPerformerSite(id);
+    if (!data) return c.json({ ok: false, found: false });
+    const parent = (data.parent && typeof data.parent === 'object' ? data.parent : null) as Record<string, unknown> | null;
+    const site = (data.site && typeof data.site === 'object' ? data.site : null) as Record<string, unknown> | null;
+    return c.json({
+      ok: true,
+      found: true,
+      id: data.id ?? data._id,
+      name: data.name,
+      slug: data.slug,
+      parentId: parent?.id ?? parent?._id,
+      parentName: parent?.name,
+      siteId: site?.id ?? site?._id,
+      siteName: site?.name,
+      extras: data.extras,
+    });
+  }
+  if (kind === 'sites') {
+    const site = await tpdb.getSite(id);
+    return c.json({ ok: Boolean(site), found: Boolean(site), site });
+  }
+  const performer = await tpdb.getPerformer(id);
+  return c.json({ ok: Boolean(performer), found: Boolean(performer), performer });
+});
+
 export default {
   fetch: app.fetch,
   request: app.request.bind(app),
