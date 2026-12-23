@@ -303,7 +303,8 @@ app.post('/:config/admin/warm-movies', async (c) => {
   const maxProbesParam = Number.parseInt(c.req.query('max') || '12', 10);
   const maxProbes = Number.isFinite(maxProbesParam) ? Math.min(20, Math.max(4, maxProbesParam)) : 12;
   const resetRejected = c.req.query('reset') === '1';
-  const res = await runMovieHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes, resetRejected });
+  const siteId = c.req.query('siteId')?.trim() || undefined;
+  const res = await runMovieHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes, resetRejected, siteId });
   return c.json({ ok: true, ...res });
 });
 

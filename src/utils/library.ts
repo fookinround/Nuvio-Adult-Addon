@@ -1027,7 +1027,8 @@ export async function runBackgroundHarvest(
   // Harvest scenes from live TPDB favorite sites (including onlytaboo Studio 8061) & favorite performers
   // Strictly gated by: allowed mature/busty tags ONLY + zero youth/crossover tags + TorBox/Easynews-verified
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
-  const tpdbFavSiteIds = new Set<string>(['8061']);
+  const AVALON_SITE_UUID = '07de19c6-bb04-47a5-8250-54c289efcdc5';
+  const tpdbFavSiteIds = new Set<string>(['8061', AVALON_SITE_UUID]);
   if (tpdb.isConfigured && toProbe.length < maxProbes) {
     const tpdbFavs = await tpdb.getFavourites().catch(() => ({
       sites: [],
@@ -1052,7 +1053,8 @@ export async function runBackgroundHarvest(
       for (const item of siteScenes) {
         if (addedTpdbSite >= 3 || toProbe.length >= maxProbes) break;
         if (item.date && item.date > today) continue;
-        if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012 })) continue;
+        const isAvalon = sid === AVALON_SITE_UUID || (item.site?.name || '').toLowerCase() === 'avalon';
+        if (!isAllowedMediaItem(item, config.contentFilter, { minYear: isAvalon ? 0 : 2012 })) continue;
         const tagHay = [item.title, item.description || '', item.site?.name || '', ...item.tags].join(' ');
         if (!hasStrictAllowedTag(tagHay)) continue;
         const addonId = buildAddonId(item.source, item.kind, item.id);

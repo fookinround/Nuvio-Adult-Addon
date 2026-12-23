@@ -85,7 +85,7 @@ describe('isMatureFullMovie', () => {
 });
 
 describe('buildMovieHarvestSources', () => {
-  it('includes all 7 favorite studios and keeps mature/busty scene tags while skipping teen', () => {
+  it('includes all 8 favorite studios and keeps mature/busty scene tags while skipping teen', () => {
     const profile = emptyTasteProfile();
     profile.tagWeights = {
       'Big Natural Tits': 10,
@@ -94,7 +94,7 @@ describe('buildMovieHarvestSources', () => {
       'Teen': 5, // must be skipped
     };
     const sources = buildMovieHarvestSources(profile);
-    expect(sources.slice(0, 7).map((s) => s.siteId)).toEqual(
+    expect(sources.slice(0, 8).map((s) => s.siteId)).toEqual(
       FAVORITE_MOVIE_STUDIOS.map((s) => s.numericId)
     );
     const queries = sources.filter((s) => s.q).map((s) => s.q);

@@ -30,6 +30,8 @@ import { loadTasteProfile, type TasteProfile } from './profile';
 
 export const SCORE_TPDB_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
 
+export const AVALON_TPDB_SITE_UUID = '07de19c6-bb04-47a5-8250-54c289efcdc5';
+
 export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: '232e60de-089f-45e6-a6b2-403cac81e04f', numericId: '6485', name: 'Score', inherentlyMature: false },
   { uuid: '0fd24d62-7643-41d7-84c7-8ff8b90b6286', numericId: '8188', name: 'Lacey Starr Productions', inherentlyMature: true },
@@ -38,6 +40,7 @@ export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: '5c62afb6-a310-4608-81bf-1eebe24d17cc', numericId: '2202', name: 'Porn Mega Load', inherentlyMature: false },
   { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
   { uuid: 'ff79d852-aa7d-4f6b-bbca-eaca092fa476', numericId: '9094', name: 'Pure Play Media', inherentlyMature: false },
+  { uuid: AVALON_TPDB_SITE_UUID, numericId: AVALON_TPDB_SITE_UUID, name: 'Avalon', inherentlyMature: false },
 ] as const;
 
 const FAVORITE_STUDIO_NAMES = new Set(FAVORITE_MOVIE_STUDIOS.map((s) => s.name.toLowerCase()));
@@ -659,7 +662,9 @@ export async function runMovieHarvest(
       if (toProbe.length >= maxProbes || pickedFromSource >= perSourceCap) break;
       // Strict cover poster requirement: skip movies without a real poster image
       if (!item.poster || !/^https?:\/\//i.test(item.poster)) continue;
-      if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2008 })) continue;
+      const isAvalon =
+        src.siteId === AVALON_TPDB_SITE_UUID || (item.site?.name || '').toLowerCase() === 'avalon';
+      if (!isAllowedMediaItem(item, config.contentFilter, { minYear: isAvalon ? 0 : 2008 })) continue;
       if (!isMatureFullMovie(item)) continue;
 
       const addonId = buildAddonId(item.source, item.kind, item.id);

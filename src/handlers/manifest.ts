@@ -105,6 +105,7 @@ const MOVIE_DISCOVER_FILTERS = [
   'Studio: Lacey Starr',
   'Studio: Porn Mega Load',
   'Studio: Pure Play Media',
+  'Studio: Avalon',
 ];
 
 export function buildManifest(config: ResolvedConfig): Manifest {
@@ -176,7 +177,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       {
         type: 'movie',
         id: 'tpdb-movies-latest',
-        name: 'Latest from My 7 Studios',
+        name: 'Latest from My 8 Studios',
         extra: [
           { name: 'search', isRequired: false },
           { name: 'skip', isRequired: false },
