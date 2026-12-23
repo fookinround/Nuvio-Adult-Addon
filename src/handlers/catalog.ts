@@ -13,6 +13,7 @@ import {
   selectNicheIndieFromLibrary,
   selectPerformerSpotlightFromLibrary,
   selectPopularFromLibrary,
+  selectRandomVerifiedForYou,
   selectRecommendedFromLibrary,
   selectTagFromLibrary,
   selectThrowbacksFromLibrary,
@@ -104,6 +105,16 @@ export async function handleCatalog(
     }
     const metas = await metadata.listFavoritePopularScenes({ page });
     return { metas: asSeriesScenePreviews(metas) };
+  }
+
+  if (isSceneType && catalogId === 'stash-random-for-you') {
+    const [profile, library] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    if (library.scenes.length > 0) {
+      return {
+        metas: asSeriesScenePreviews(selectRandomVerifiedForYou(library, profile, page, HUB_PAGE_SIZE)),
+      };
+    }
+    return { metas: [] };
   }
 
   if (isSceneType && catalogId === 'stash-niche-indie') {

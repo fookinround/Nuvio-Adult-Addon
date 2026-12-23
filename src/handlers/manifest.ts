@@ -104,6 +104,7 @@ const MOVIE_DISCOVER_FILTERS = [
   'Studio: Older Women',
   'Studio: Lacey Starr',
   'Studio: Porn Mega Load',
+  'Studio: Pure Play Media',
 ];
 
 export function buildManifest(config: ResolvedConfig): Manifest {
@@ -112,7 +113,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
   const hasScenes = config.catalogs.includes('scenes');
   const hasMovies = config.catalogs.includes('movies') || hasScenes;
 
-  // 1. Newest Releases -> My Favorite Performers -> Performer Spotlight -> Endless Scenes
+  // 1. Newest Releases -> My Favorite Performers -> Performer Spotlight -> Endless Scenes -> Random Picks For You
   if (hasFavs) {
     catalogs.push(
       {
@@ -137,6 +138,12 @@ export function buildManifest(config: ResolvedConfig): Manifest {
         type: 'series',
         id: 'stash-endless-shuffle',
         name: 'Endless Scenes',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'stash-random-for-you',
+        name: 'Random Picks For You',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -169,7 +176,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
       {
         type: 'movie',
         id: 'tpdb-movies-latest',
-        name: 'Latest from My 6 Studios',
+        name: 'Latest from My 7 Studios',
         extra: [
           { name: 'search', isRequired: false },
           { name: 'skip', isRequired: false },
@@ -279,7 +286,7 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '2.3.0',
+    version: '2.4.0',
     name: config.addonName,
     description:
       'Personal streaming library with wide 16:9 Scenes (Series), portrait 2:3 Mature Full Movies (Movies), StashDB Favorites sync, and instant TorBox/Easynews LAX/Real-Debrid playback.',

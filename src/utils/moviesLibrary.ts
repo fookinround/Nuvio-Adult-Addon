@@ -32,6 +32,7 @@ export const FAVORITE_MOVIE_STUDIOS = [
   { uuid: '531cfa3c-6974-4058-8b0f-3755840fdcc9', numericId: '7746', name: 'Mature XXX', inherentlyMature: true },
   { uuid: '5c62afb6-a310-4608-81bf-1eebe24d17cc', numericId: '2202', name: 'Porn Mega Load', inherentlyMature: false },
   { uuid: 'a900a8eb-31c2-42af-9aab-244216184eaa', numericId: '6100', name: 'Mature NL', inherentlyMature: true },
+  { uuid: 'ff79d852-aa7d-4f6b-bbca-eaca092fa476', numericId: '9094', name: 'Pure Play Media', inherentlyMature: false },
 ] as const;
 
 const FAVORITE_STUDIO_NAMES = new Set(FAVORITE_MOVIE_STUDIOS.map((s) => s.name.toLowerCase()));

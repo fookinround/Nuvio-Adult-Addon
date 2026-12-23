@@ -1056,6 +1056,7 @@ export class MetadataService {
       'studio: mature xxx': { siteId: '7746', inherentlyMature: true },
       'studio: porn mega load': { siteId: '2202', inherentlyMature: false },
       'studio: mature nl': { siteId: '6100', inherentlyMature: true },
+      'studio: pure play media': { siteId: '9094', inherentlyMature: false },
     };
 
     const genreKey = (opts.genre || '').trim().toLowerCase();

@@ -49,6 +49,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'stash-fav-performers',
       'stash-performer-spotlight',
       'stash-endless-shuffle',
+      'stash-random-for-you',
       'stash-niche-indie',
       'stash-hidden-gems',
       'stash-throwbacks',

@@ -11,6 +11,7 @@ import {
   normalizeSceneDedupKey,
 } from '../providers/metadata';
 import { StashDbClient } from '../providers/stashdb';
+import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
@@ -458,6 +459,68 @@ export function selectEndlessShuffleFromLibrary(
     blended = favPerfScenes;
   } else {
     blended = rotateShuffle(pool, 30_000, 41);
+  }
+
+  const capped = capVerifiedPerformerRepetition(blended, 2);
+  const finalPool = capped.length >= pageSize ? capped : blended;
+  const start = (page - 1) * pageSize;
+  return finalPool.slice(start, start + pageSize).map((r) => r.preview);
+}
+
+/**
+ * Random Picks For You: random videos tailored to the user's tastes that are STRICTLY
+ * verified on either TorBox (preferred #1) or Easynews (#2). Never includes Real-Debrid-only items.
+ */
+export function selectRandomVerifiedForYou(
+  library: VerifiedLibrary,
+  profile: TasteProfile,
+  page = 1,
+  pageSize = HUB_PAGE_SIZE
+): MetaPreview[] {
+  const watched30d = getRecentWatchedIds30d(profile);
+  const eligible = library.scenes.filter(
+    (r) =>
+      (r.streamSource === 'torbox' || r.streamSource === 'easynews') &&
+      !watched30d.has(r.id)
+  );
+  const basePool =
+    eligible.length >= pageSize
+      ? eligible
+      : library.scenes.filter((r) => r.streamSource === 'torbox' || r.streamSource === 'easynews');
+
+  if (basePool.length === 0) return [];
+
+  // Score by taste tags/performers/studios so random picks still feel tailored
+  const tagWeights = new Map<string, number>(
+    Object.entries(profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
+  );
+  const likedMatches = basePool.filter((r) => {
+    if (r.isFavoritePerformer) return true;
+    if (r.studioId && profile.studioWeights?.[r.studioId]) return true;
+    if (r.performerIds.some((pid) => profile.performerWeights?.[pid])) return true;
+    return r.tags.some((t) => tagWeights.has(t.toLowerCase()));
+  });
+  const pool = likedMatches.length >= pageSize ? likedMatches : basePool;
+
+  // Prefer TorBox-verified videos first, then Easynews-verified videos (both 30s shuffled)
+  const torboxShuffled = rotateShuffle(
+    pool.filter((r) => r.streamSource === 'torbox'),
+    30_000,
+    137
+  );
+  const easynewsShuffled = rotateShuffle(
+    pool.filter((r) => r.streamSource === 'easynews'),
+    30_000,
+    149
+  );
+
+  // Interleave ~50/50 when both exist, putting TorBox ahead of Easynews on every pair
+  const blended: VerifiedSceneRecord[] = [];
+  let ti = 0;
+  let ei = 0;
+  while (ti < torboxShuffled.length || ei < easynewsShuffled.length) {
+    if (ti < torboxShuffled.length) blended.push(torboxShuffled[ti++]);
+    if (ei < easynewsShuffled.length) blended.push(easynewsShuffled[ei++]);
   }
 
   const capped = capVerifiedPerformerRepetition(blended, 2);
@@ -938,6 +1001,33 @@ export async function runBackgroundHarvest(
       .filter((k) => k.length >= 6)
   );
 
+  // Targeted exception: also harvest scenes from onlytaboo Studio (8061) since it has 0 movies on TPDB
+  const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
+  if (tpdb.isConfigured && toProbe.length < maxProbes) {
+    const ONLYTABOO_SITE_ID = '8061';
+    const onlytabooPage = (Math.floor(now / (5 * 60_000)) % 8) + 1;
+    const onlytabooScenes = await tpdb
+      .listScenes({ siteId: ONLYTABOO_SITE_ID, page: onlytabooPage, perPage: 25 })
+      .catch(() => []);
+    let addedOnlytaboo = 0;
+    for (const item of onlytabooScenes) {
+      if (addedOnlytaboo >= 3 || toProbe.length >= maxProbes) break;
+      if (item.date && item.date > today) continue;
+      if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012 })) continue;
+      const addonId = buildAddonId(item.source, item.kind, item.id);
+      const titleKey = normalizeSceneDedupKey(item.title);
+      if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+      if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
+      const { wave1, wave2 } = buildSearchQueryWaves(item);
+      const queries = [...wave1, ...wave2].slice(0, 3);
+      if (queries.length === 0) continue;
+      existingIds.add(addonId);
+      if (titleKey.length >= 6) existingTitles.add(titleKey);
+      toProbe.push({ item, addonId, popScore: 60, queries, isFavPerf: false });
+      addedOnlytaboo++;
+    }
+  }
+
   if ((cursor.mode ?? 'PERFORMER_DEEP') === 'PERFORMER_DEEP' && favPerformers.length > 0) {
     let pIdx = cursor.performerIndex ?? 0;
     for (let step = 0; step < 3 && toProbe.length < maxProbes; step++) {
@@ -1246,7 +1336,12 @@ export async function runBackgroundHarvest(
   const seenFinalTitles = new Set<string>();
   const mergedScenes: VerifiedSceneRecord[] = [];
   for (const s of [...newlyVerified, ...library.scenes]) {
-    if (s.id.startsWith('tpdb:')) continue;
+    if (s.id.startsWith('tpdb:')) {
+      const studioLower = (s.studioName || '').toLowerCase();
+      const isOnlyTaboo = studioLower.includes('onlytaboo') || studioLower.includes('only taboo');
+      const isTorboxOrEn = s.streamSource === 'torbox' || s.streamSource === 'easynews';
+      if (!isOnlyTaboo || !isTorboxOrEn) continue;
+    }
     if (seenFinal.has(s.id)) continue;
     const titleKey = normalizeSceneDedupKey(s.preview.name);
     if (titleKey.length >= 6 && seenFinalTitles.has(titleKey)) continue;

@@ -252,6 +252,8 @@ export class TpdbClient {
     '531cfa3c-6974-4058-8b0f-3755840fdcc9': '7746', // Mature XXX
     '5c62afb6-a310-4608-81bf-1eebe24d17cc': '2202', // Porn Mega Load
     'a900a8eb-31c2-42af-9aab-244216184eaa': '6100', // Mature NL
+    'ff79d852-aa7d-4f6b-bbca-eaca092fa476': '9094', // Pure Play Media
+    '02c866cd-f1b7-4c56-83f9-b97e12b30dcc': '8061', // onlytaboo Studio
   };
 
   async resolveSiteNumericId(idOrUuid: string): Promise<string | undefined> {
