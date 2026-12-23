@@ -8,6 +8,25 @@ import type {
 const BLOCKED_KEYWORDS_REGEX =
   /\b(gay|gay\s*porn|homosexual|bareback|twink|twinks|yaoi|bara|trans|transgender|shemale|shemales|ladyboy|ladyboys|tgirl|t-girl|femboy|femboys|sissy|tranny|mtf|ftm|solo\s*male|male\s*solo|male\s*masturbation|bussy|transangels|transsensual|grooby|men\.com|sean\s*cody|bel\s*ami|helix\s*studios|corbin\s*fisher|next\s*door\s*studios|cockyboys|falcon\s*studios|lucas\s*entertainment|raging\s*stallion|active\s*duty|chaosmen|fratx|timtales|sketchysex|shemale\s*yum|ts\s*seduction|ts\s*factor|transfixed\s*ts)\b/i;
 
+export const YOUTH_CROSSOVER_BLOCK_REGEX =
+  /\b(teen|teens|teenager|teenage|18\+|19\+|18yo|19yo|barely\s*legal|barely\s*18|just\s*18|just\s*turned\s*18|sweet\s*18|college|coed|co-?ed|schoolgirl|school\s*girl|sorority|dorm|campus|fresh\s*out\s*of\s*high\s*school|high\s*school|naughty\s*student|student|virgin|babysitter|step-?daughter|daughter|lil\s*sis|little\s*sis(?:ter)?|cheerleader|prom|young\s*(?:girl|girls|babe|babes|chick|chicks|woman|women|lady|ladies|slut|sluts|whore|whores|teen|teens|bitch|bitches|blonde|brunette|redhead|pussy|tits|body|tight)|18\s*year|19\s*year)\b/i;
+
+export const STRICT_MATURE_TAG_REGEX =
+  /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx|busty|bbw|plump|voluptuous|natural\s*tits|big\s*naturals?|big\s*tits|big\s*boobs|huge\s*boobs|giant\s*boobs|jugs|stacked|curvy)\b/i;
+
+export function hasBlockedYouthTag(text: string): boolean {
+  return YOUTH_CROSSOVER_BLOCK_REGEX.test(text);
+}
+
+/**
+ * Returns true only when text matches our strict allowed Mature/MILF/Granny/Busty/BBW/Naturals/Voluptuous
+ * tags and contains zero blocked youth/young/college/teen crossover tags.
+ */
+export function hasStrictAllowedTag(text: string): boolean {
+  if (YOUTH_CROSSOVER_BLOCK_REGEX.test(text)) return false;
+  return STRICT_MATURE_TAG_REGEX.test(text);
+}
+
 // Hard-blocked even for favorites (cartoon/AI/teen/extreme)
 const HARD_BLOCKED_REGEX =
   /\b(cartoon|hentai|3d\s*porn|3d\s*animation|cgi|sfm|ai\s*generated|animated|watersports|golden\s*shower|piss|pissing|pee|peeing|scat|vomit|puke|torture|pain|blood|guro|teen|teens|teenager|barely\s*legal|18yo|18\s*year\s*old|19yo|19\s*year\s*old|schoolgirl|high\s*school|babysitter)\b/i;
@@ -80,7 +99,7 @@ export function isAllowedStudio(site: NormalizedSite, filter: ContentFilter): bo
   if (filter === 'all') return true;
   const text = [site.name, site.network, site.description].filter(Boolean).join(' ');
   if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
-  if (HARD_BLOCKED_REGEX.test(text) || SOFT_NICHE_BLOCK_REGEX.test(text)) return false;
+  if (HARD_BLOCKED_REGEX.test(text) || YOUTH_CROSSOVER_BLOCK_REGEX.test(text) || SOFT_NICHE_BLOCK_REGEX.test(text)) return false;
   return true;
 }
 
@@ -108,6 +127,7 @@ export function isAllowedMediaItem(
     .join(' ');
 
   if (BLOCKED_KEYWORDS_REGEX.test(text)) return false;
+  if (YOUTH_CROSSOVER_BLOCK_REGEX.test(text)) return false;
 
   if (!opts.isFavoritePerformer) {
     if (HARD_BLOCKED_REGEX.test(text) || SOFT_NICHE_BLOCK_REGEX.test(text)) return false;

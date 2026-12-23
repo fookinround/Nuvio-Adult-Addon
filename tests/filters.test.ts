@@ -74,3 +74,24 @@ describe('straight-only content filters', () => {
     expect(isAllowedStudio({ id: '3', source: 'stash', name: 'TransAngels' }, 'straight')).toBe(false);
   });
 });
+
+import { hasBlockedYouthTag, hasStrictAllowedTag } from '../src/providers/filters';
+
+describe('strict mature tags & youth crossover blocking', () => {
+  it('blocks young/old crossover tags even when marked as favorite performer', () => {
+    const crossover: NormalizedMediaItem = {
+      ...baseScene,
+      title: 'Mature Mom and College Coed',
+      tags: ['MILF', 'College', 'Big Tits'],
+    };
+    expect(isAllowedMediaItem(crossover, 'straight', { isFavoritePerformer: true })).toBe(false);
+    expect(hasStrictAllowedTag('Mature Mom and College Coed MILF Big Tits')).toBe(false);
+    expect(hasBlockedYouthTag('Young girl with grandma')).toBe(true);
+  });
+
+  it('allows strict mature/busty scenes and mature woman with boy toy', () => {
+    expect(hasStrictAllowedTag('My Grandma And Her Boy Toy 10')).toBe(true);
+    expect(hasStrictAllowedTag('Busty BBW Housewife Natural Tits')).toBe(true);
+    expect(hasStrictAllowedTag('Random Office Meeting')).toBe(false);
+  });
+});

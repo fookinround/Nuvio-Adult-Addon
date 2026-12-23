@@ -9,7 +9,12 @@ import {
   searchKnaben,
   searchSolidtorrents,
 } from '../indexers/torrents';
-import { isAllowedMediaItem } from '../providers/filters';
+import {
+  hasBlockedYouthTag,
+  isAllowedMediaItem,
+  STRICT_MATURE_TAG_REGEX,
+  YOUTH_CROSSOVER_BLOCK_REGEX,
+} from '../providers/filters';
 import {
   buildAddonId,
   frameMoviePosterUrl,
@@ -53,11 +58,8 @@ const MIN_FULL_MOVIE_BYTES = 0.8 * 1024 ** 3; // 0.8 GB floor to exclude single-
 const MAX_DAILY_MOVIE_CACHE = 100;
 const STALLED_CACHE_MS = 45 * 60 * 1000;
 
-const NON_MATURE_YOUTH_REGEX =
-  /\b(teen|teens|18\+|19\+|barely\s*legal|college|coed|schoolgirl|sorority|young\s*(girl|girls|babe|babes|chick|chicks|slut|sluts|whore|whores)|fresh\s*out\s*of\s*high\s*school|high\s*school|virgin|babysitter|stepdaughter|daughter|lil\s*sis|little\s*sister|cheerleader|prom|naughty\s*student|18\s*year|19\s*year)\b/i;
-
-const MATURE_SIGNAL_REGEX =
-  /\b(mature|milf|milfs|cougar|cougars|older\s*wom[ae]n|older\s*lad(y|ies)|mom|moms|mommy|mother|mothers|housewife|housewives|granny|grannies|gilf|grandma|grandmas|30\+|40\+|50\+|60\+|aunt|stepmom|step-?mom|wife|wives|over\s*40|over\s*50|over\s*60|mature\s*nl|mature\s*xxx|busty|bbw|plump|voluptuous|natural\s*tits|big\s*naturals?|big\s*tits|big\s*boobs|huge\s*boobs|giant\s*boobs|jugs|stacked|curvy)\b/i;
+const NON_MATURE_YOUTH_REGEX = YOUTH_CROSSOVER_BLOCK_REGEX;
+const MATURE_SIGNAL_REGEX = STRICT_MATURE_TAG_REGEX;
 
 export function isFavoriteMovieStudio(item: NormalizedMediaItem): boolean {
   const siteId = (item.site?.id || '').toLowerCase();
@@ -67,8 +69,8 @@ export function isFavoriteMovieStudio(item: NormalizedMediaItem): boolean {
 
 /**
  * Mature + Busty/BBW/Naturals/Voluptuous filter for Full Movies.
- * Strictly rejects any youth/teen/college titles and requires either an inherently mature studio
- * or explicit Mature/MILF/Granny/Cougar/Busty/BBW/Naturals/Voluptuous signals.
+ * Strictly rejects any youth/teen/college/crossover titles and requires either an inherently mature studio
+ * or explicit Mature/MILF/Granny/Cougar/Busty/BBW/Naturals/Voluptuous tags.
  */
 export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
   const haystack = [
@@ -78,7 +80,7 @@ export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
     ...(item.tags || []),
   ].join(' ');
 
-  if (NON_MATURE_YOUTH_REGEX.test(haystack)) return false;
+  if (hasBlockedYouthTag(haystack)) return false;
 
   const siteId = (item.site?.id || '').toLowerCase();
   const siteName = (item.site?.name || '').toLowerCase();
@@ -312,7 +314,9 @@ export async function saveVerifiedMovies(
 }
 
 export function isTorboxOrEasynewsMovie(m: VerifiedMovieRecord): boolean {
-  return m.streamSource === 'torbox' || m.streamSource === 'easynews';
+  if (m.streamSource !== 'torbox' && m.streamSource !== 'easynews') return false;
+  const hay = [m.preview.name, m.preview.description || '', m.studioName || '', ...(m.tags || []), ...(m.preview.genres || [])].join(' ');
+  return !hasBlockedYouthTag(hay);
 }
 
 /** Row 1: Endless Full Movies (30-second rotating shuffle across all TorBox/Easynews-verified mature Full Movies). */

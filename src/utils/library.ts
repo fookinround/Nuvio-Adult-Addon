@@ -4,7 +4,7 @@ import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { buildSearchQueryWaves } from '../indexers/queryBuilder';
 import { searchKnaben } from '../indexers/torrents';
-import { isAllowedMediaItem, isFemaleGender } from '../providers/filters';
+import { hasBlockedYouthTag, hasStrictAllowedTag, isAllowedMediaItem, isFemaleGender } from '../providers/filters';
 import {
   buildAddonId,
   mediaItemToMetaPreview,
@@ -128,7 +128,15 @@ export async function loadVerifiedLibrary(kv?: KVNamespace): Promise<VerifiedLib
 }
 
 export function isTorboxOrEasynewsScene(r: VerifiedSceneRecord): boolean {
-  return r.streamSource === 'torbox' || r.streamSource === 'easynews';
+  if (r.streamSource !== 'torbox' && r.streamSource !== 'easynews') return false;
+  const hay = [
+    r.preview.name,
+    r.preview.description || '',
+    r.studioName || '',
+    ...(r.tags || []),
+    ...(r.preview.genres || []),
+  ].join(' ');
+  return !hasBlockedYouthTag(hay);
 }
 
 /**
@@ -1016,45 +1024,59 @@ export async function runBackgroundHarvest(
       .filter((k) => k.length >= 6)
   );
 
-  // Targeted exception: also harvest scenes from onlytaboo Studio (8061) since it has 0 movies on TPDB
+  // Harvest scenes from live TPDB favorite sites (including onlytaboo Studio 8061) & favorite performers
+  // Strictly gated by: allowed mature/busty tags ONLY + zero youth/crossover tags + TorBox/Easynews-verified
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
+  const tpdbFavSiteIds = new Set<string>(['8061']);
   if (tpdb.isConfigured && toProbe.length < maxProbes) {
-    const ONLYTABOO_SITE_ID = '8061';
-    const onlytabooPage = (Math.floor(now / (5 * 60_000)) % 8) + 1;
-    const onlytabooScenes = await tpdb
-      .listScenes({ siteId: ONLYTABOO_SITE_ID, page: onlytabooPage, perPage: 25 })
-      .catch(() => []);
-    let addedOnlytaboo = 0;
-    for (const item of onlytabooScenes) {
-      if (addedOnlytaboo >= 3 || toProbe.length >= maxProbes) break;
-      if (item.date && item.date > today) continue;
-      if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012 })) continue;
-      const addonId = buildAddonId(item.source, item.kind, item.id);
-      const titleKey = normalizeSceneDedupKey(item.title);
-      if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
-      if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
-      const { wave1, wave2 } = buildSearchQueryWaves(item);
-      const queries = [...wave1, ...wave2].slice(0, 3);
-      if (queries.length === 0) continue;
-      existingIds.add(addonId);
-      if (titleKey.length >= 6) existingTitles.add(titleKey);
-      toProbe.push({ item, addonId, popScore: 60, queries, isFavPerf: false });
-      addedOnlytaboo++;
-    }
-
-    // Also harvest scenes for live TPDB favorite performers (e.g. Camilla Creampie 132188)
     const tpdbFavs = await tpdb.getFavourites().catch(() => ({
       sites: [],
       performers: [],
       scenes: [],
       movies: [],
     }));
+    for (const sid of tpdbFavs.sites) tpdbFavSiteIds.add(sid);
+
+    const favSitesList = Array.from(tpdbFavSiteIds);
+    const siteIdx = Math.floor(now / (5 * 60_000)) % favSitesList.length;
+    const pickedSites = Array.from(
+      new Set([favSitesList[siteIdx], favSitesList[(siteIdx + 1) % favSitesList.length]])
+    );
+    let addedTpdbSite = 0;
+    for (const sid of pickedSites) {
+      if (addedTpdbSite >= 3 || toProbe.length >= maxProbes) break;
+      const sitePage = (Math.floor(now / (5 * 60_000)) % 8) + 1;
+      const siteScenes = await tpdb
+        .listScenes({ siteId: sid, page: sitePage, perPage: 25 })
+        .catch(() => []);
+      for (const item of siteScenes) {
+        if (addedTpdbSite >= 3 || toProbe.length >= maxProbes) break;
+        if (item.date && item.date > today) continue;
+        if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012 })) continue;
+        const tagHay = [item.title, item.description || '', item.site?.name || '', ...item.tags].join(' ');
+        if (!hasStrictAllowedTag(tagHay)) continue;
+        const addonId = buildAddonId(item.source, item.kind, item.id);
+        const titleKey = normalizeSceneDedupKey(item.title);
+        if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
+        if (titleKey.length >= 6 && existingTitles.has(titleKey)) continue;
+        const { wave1, wave2 } = buildSearchQueryWaves(item);
+        const queries = [...wave1, ...wave2].slice(0, 3);
+        if (queries.length === 0) continue;
+        existingIds.add(addonId);
+        if (titleKey.length >= 6) existingTitles.add(titleKey);
+        toProbe.push({ item, addonId, popScore: 60, queries, isFavPerf: false });
+        addedTpdbSite++;
+      }
+    }
+
     if (tpdbFavs.performers.length > 0 && toProbe.length < maxProbes) {
       const perfIdx = Math.floor(now / (5 * 60_000)) % tpdbFavs.performers.length;
-      const pickedPerfs = [
-        tpdbFavs.performers[perfIdx],
-        tpdbFavs.performers[(perfIdx + 1) % tpdbFavs.performers.length],
-      ];
+      const pickedPerfs = Array.from(
+        new Set([
+          tpdbFavs.performers[perfIdx],
+          tpdbFavs.performers[(perfIdx + 1) % tpdbFavs.performers.length],
+        ])
+      );
       let addedTpdbPerf = 0;
       for (const pid of pickedPerfs) {
         if (addedTpdbPerf >= 3 || toProbe.length >= maxProbes) break;
@@ -1065,6 +1087,8 @@ export async function runBackgroundHarvest(
           if (addedTpdbPerf >= 3 || toProbe.length >= maxProbes) break;
           if (item.date && item.date > today) continue;
           if (!isAllowedMediaItem(item, config.contentFilter, { minYear: 2012, isFavoritePerformer: true })) continue;
+          const tagHay = [item.title, item.description || '', item.site?.name || '', ...item.tags].join(' ');
+          if (!hasStrictAllowedTag(tagHay)) continue;
           const addonId = buildAddonId(item.source, item.kind, item.id);
           const titleKey = normalizeSceneDedupKey(item.title);
           if (existingIds.has(addonId) || library.rejectedIds[addonId]) continue;
@@ -1389,11 +1413,24 @@ export async function runBackgroundHarvest(
   const seenFinalTitles = new Set<string>();
   const mergedScenes: VerifiedSceneRecord[] = [];
   for (const s of [...newlyVerified, ...library.scenes]) {
+    if (!isTorboxOrEasynewsScene(s)) {
+      if (s.id.startsWith('tpdb:')) continue;
+    }
     if (s.id.startsWith('tpdb:')) {
       const studioLower = (s.studioName || '').toLowerCase();
       const isOnlyTaboo = studioLower.includes('onlytaboo') || studioLower.includes('only taboo');
+      const isFavSite = Boolean(s.studioId && tpdbFavSiteIds.has(s.studioId));
       const isTorboxOrEn = s.streamSource === 'torbox' || s.streamSource === 'easynews';
-      if ((!isOnlyTaboo && !s.isFavoritePerformer) || !isTorboxOrEn) continue;
+      const tagHay = [
+        s.preview.name,
+        s.preview.description || '',
+        s.studioName || '',
+        ...(s.tags || []),
+        ...(s.preview.genres || []),
+      ].join(' ');
+      if ((!isOnlyTaboo && !isFavSite && !s.isFavoritePerformer) || !isTorboxOrEn || !hasStrictAllowedTag(tagHay)) {
+        continue;
+      }
     }
     if (seenFinal.has(s.id)) continue;
     const titleKey = normalizeSceneDedupKey(s.preview.name);
