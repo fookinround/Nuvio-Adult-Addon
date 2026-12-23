@@ -20,6 +20,7 @@ import {
   selectThrowbacksFromLibrary,
 } from '../utils/library';
 import {
+  isTorboxOrEasynewsMovie,
   loadVerifiedMovies,
   selectLatestStudioMovies,
   selectMoviesByGenre,
@@ -185,8 +186,28 @@ export async function handleCatalog(
   }
 
   if (type === 'series' && catalogId === 'stash-fav-studios') {
-    const metas = await metadata.listFavoriteStudios({ page });
-    return { metas };
+    const [metas, rawLibrary, moviesLib] = await Promise.all([
+      metadata.listFavoriteStudios({ page }),
+      loadVerifiedLibrary(kv),
+      loadVerifiedMovies(kv),
+    ]);
+    const library = filterLibraryToTorboxOrEasynews(rawLibrary);
+    const verifiedSiteIds = new Set<string>();
+    const verifiedSiteNames = new Set<string>();
+    for (const s of library.scenes) {
+      if (s.studioId) verifiedSiteIds.add(s.studioId.toLowerCase());
+      if (s.studioName) verifiedSiteNames.add(s.studioName.trim().toLowerCase());
+    }
+    for (const m of moviesLib.movies) {
+      if (!isTorboxOrEasynewsMovie(m)) continue;
+      if (m.studioName) verifiedSiteNames.add(m.studioName.trim().toLowerCase());
+    }
+    const filtered = metas.filter((studio) => {
+      const rawSiteId = studio.id.split(':').slice(2).join(':').toLowerCase();
+      const nameLower = (studio.name || '').trim().toLowerCase();
+      return verifiedSiteIds.has(rawSiteId) || verifiedSiteNames.has(nameLower);
+    });
+    return { metas: filtered.length > 0 ? filtered : metas };
   }
 
   if (isSceneType && catalogId === 'stash-popular-scenes') {

@@ -17,32 +17,99 @@ export async function handleMeta(
   const metadata = new MetadataService(config);
   const meta = await metadata.getMetaDetail(id);
 
-  if (meta && kv && (id.includes(':performer:') || id.includes(':site:')) && Array.isArray(meta.videos)) {
+  const isPerformer = id.includes(':performer:');
+  const isSite = id.includes(':site:');
+
+  if (meta && kv && (isPerformer || isSite)) {
     const [sceneLib, moviesLib] = await Promise.all([
       loadVerifiedLibrary(kv),
       loadVerifiedMovies(kv),
     ]);
+    const rawEntityId = id.split(':').slice(2).join(':').toLowerCase();
+    const entityNameLower = (meta.name || '').trim().toLowerCase();
+
     const verifiedIds = new Set<string>();
     const verifiedTitles = new Set<string>();
+    const seenVideoIds = new Set<string>();
+    const seenVideoTitles = new Set<string>();
+    const collected: NonNullable<MetaDetail['videos']> = [];
+
+    const addVideo = (v: NonNullable<MetaDetail['videos']>[number]) => {
+      if (seenVideoIds.has(v.id)) return;
+      const tKey = normalizeTitleLookup(v.title);
+      if (tKey.length >= 4 && seenVideoTitles.has(tKey)) return;
+      seenVideoIds.add(v.id);
+      if (tKey.length >= 4) seenVideoTitles.add(tKey);
+      collected.push(v);
+    };
 
     for (const s of sceneLib.scenes) {
       if (!isTorboxOrEasynewsScene(s)) continue;
       verifiedIds.add(s.id);
-      const key = normalizeTitleLookup(s.preview.name);
-      if (key.length >= 4) verifiedTitles.add(key);
+      const tKey = normalizeTitleLookup(s.preview.name);
+      if (tKey.length >= 4) verifiedTitles.add(tKey);
+
+      const matches = isSite
+        ? (rawEntityId && (s.studioId || '').toLowerCase() === rawEntityId) ||
+          (entityNameLower.length >= 3 && (s.studioName || '').trim().toLowerCase() === entityNameLower)
+        : (rawEntityId && (s.performerIds || []).some((pid) => pid.toLowerCase() === rawEntityId)) ||
+          (entityNameLower.length >= 3 &&
+            (s.performerNames || []).some((pn) => pn.trim().toLowerCase() === entityNameLower));
+
+      if (matches) {
+        addVideo({
+          id: s.id,
+          title: s.preview.name,
+          released: s.date ? `${s.date}T00:00:00.000Z` : undefined,
+          thumbnail: s.preview.poster || s.preview.background,
+          overview: s.preview.description,
+          season: 1,
+          episode: 1,
+        });
+      }
     }
+
     for (const m of moviesLib.movies) {
       if (!isTorboxOrEasynewsMovie(m)) continue;
       verifiedIds.add(m.id);
-      const key = normalizeTitleLookup(m.preview.name);
-      if (key.length >= 4) verifiedTitles.add(key);
+      const tKey = normalizeTitleLookup(m.preview.name);
+      if (tKey.length >= 4) verifiedTitles.add(tKey);
+
+      const matches =
+        isSite &&
+        entityNameLower.length >= 3 &&
+        ((m.studioName || '').trim().toLowerCase() === entityNameLower ||
+          (m.studioName || '').trim().toLowerCase().includes(entityNameLower));
+
+      if (matches) {
+        addVideo({
+          id: m.id,
+          title: `${m.preview.name} (Movie)`,
+          released: m.date ? `${m.date}T00:00:00.000Z` : undefined,
+          thumbnail: m.preview.poster,
+          overview: m.preview.description,
+          season: 1,
+          episode: 1,
+        });
+      }
     }
 
-    meta.videos = meta.videos.filter((v) => {
-      if (verifiedIds.has(v.id)) return true;
-      const key = normalizeTitleLookup(v.title);
-      return key.length >= 4 && verifiedTitles.has(key);
-    });
+    // Also include any upstream meta.videos that match verified KV IDs or titles
+    if (Array.isArray(meta.videos)) {
+      for (const v of meta.videos) {
+        const key = normalizeTitleLookup(v.title);
+        if (verifiedIds.has(v.id) || (key.length >= 4 && verifiedTitles.has(key))) {
+          addVideo(v);
+        }
+      }
+    }
+
+    collected.sort((a, b) => (b.released || '').localeCompare(a.released || ''));
+    meta.videos = collected.map((v, idx) => ({
+      ...v,
+      season: 1,
+      episode: idx + 1,
+    }));
   }
 
   return { meta };
