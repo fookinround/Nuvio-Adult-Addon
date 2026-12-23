@@ -106,6 +106,7 @@ export interface MovieHarvestSource {
   key: string;
   label: string;
   siteId?: string;
+  performerId?: string;
   q?: string;
 }
 
@@ -310,49 +311,57 @@ export async function saveVerifiedMovies(
   }
 }
 
-/** Row 1: Endless Full Movies (30-second rotating shuffle across all verified mature Full Movies). */
+export function isTorboxOrEasynewsMovie(m: VerifiedMovieRecord): boolean {
+  return m.streamSource === 'torbox' || m.streamSource === 'easynews';
+}
+
+/** Row 1: Endless Full Movies (30-second rotating shuffle across all TorBox/Easynews-verified mature Full Movies). */
 export function selectVerifiedMovies(
   lib: VerifiedMoviesLibrary,
   page = 1,
   pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
-  if (lib.movies.length === 0) return [];
-  const shuffled = rotateShuffle(lib.movies, 30_000, 109);
+  const pool = lib.movies.filter(isTorboxOrEasynewsMovie);
+  if (pool.length === 0) return [];
+  const shuffled = rotateShuffle(pool, 30_000, 109);
   const start = (page - 1) * pageSize;
   return shuffled.slice(start, start + pageSize).map((m) => m.preview);
 }
 
-/** Row 2: Latest from My 6 Studios (newest release date first). */
+/** Row 2: Latest from My 7 Studios (newest release date first, TorBox/Easynews-verified only). */
 export function selectLatestStudioMovies(
   lib: VerifiedMoviesLibrary,
   page = 1,
   pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
-  const fromFavStudios = lib.movies.filter((m) => {
+  const eligible = lib.movies.filter(isTorboxOrEasynewsMovie);
+  if (eligible.length === 0) return [];
+  const fromFavStudios = eligible.filter((m) => {
     if (m.isFavoriteStudio) return true;
     const studioLower = (m.studioName || '').toLowerCase();
     if (studioLower && FAVORITE_STUDIO_NAMES.has(studioLower)) return true;
     const descLower = (m.preview.description || '').toLowerCase();
     return Array.from(FAVORITE_STUDIO_NAMES).some((name) => descLower.includes(name));
   });
-  const pool = fromFavStudios.length > 0 ? fromFavStudios : lib.movies;
+  const pool = fromFavStudios.length > 0 ? fromFavStudios : eligible;
   const sorted = [...pool].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const start = (page - 1) * pageSize;
   return sorted.slice(start, start + pageSize).map((m) => m.preview);
 }
 
-/** Row 3: Tag-Matched Movies (boosts verified mature movies that overlap with watched scene tags). */
+/** Row 3: Tag-Matched Movies (boosts TorBox/Easynews-verified mature movies that overlap with watched scene tags). */
 export function selectTagMatchedMovies(
   lib: VerifiedMoviesLibrary,
   profile: TasteProfile,
   page = 1,
   pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
-  if (lib.movies.length === 0) return [];
+  const eligible = lib.movies.filter(isTorboxOrEasynewsMovie);
+  if (eligible.length === 0) return [];
   const tagWeights = new Map<string, number>(
     Object.entries(profile.tagWeights || {}).map(([k, v]) => [k.toLowerCase(), v])
   );
-  const scored = lib.movies.map((m, idx) => {
+  const scored = eligible.map((m, idx) => {
     const tags = [...(m.tags || []), ...(m.preview.genres || [])];
     let score = 0;
     for (const t of tags) {
@@ -374,13 +383,14 @@ export function selectTagMatchedMovies(
   return scored.slice(start, start + pageSize).map((s) => s.m.preview);
 }
 
-/** Row 4: Throwback Movies (2008–2018 mature classics, rotating shuffle). */
+/** Row 4: Throwback Movies (2008–2018 mature classics, TorBox/Easynews-verified only, rotating shuffle). */
 export function selectThrowbackMovies(
   lib: VerifiedMoviesLibrary,
   page = 1,
   pageSize = HUB_PAGE_SIZE
 ): MetaPreview[] {
   const classics = lib.movies.filter((m) => {
+    if (!isTorboxOrEasynewsMovie(m)) return false;
     const year = m.date ? Number.parseInt(m.date.slice(0, 4), 10) : 0;
     return year >= 2008 && year <= 2018;
   });
@@ -390,7 +400,7 @@ export function selectThrowbackMovies(
   return shuffled.slice(start, start + pageSize).map((m) => m.preview);
 }
 
-/** Discover → Movies genre & studio filter over verified KV movies. */
+/** Discover → Movies genre & studio filter over TorBox/Easynews-verified KV movies. */
 export function selectMoviesByGenre(
   lib: VerifiedMoviesLibrary,
   genre: string,
@@ -404,6 +414,7 @@ export function selectMoviesByGenre(
   const needle = isStudioFilter ? g.replace(/^studio:\s*/, '').trim() : g;
 
   const matched = lib.movies.filter((m) => {
+    if (!isTorboxOrEasynewsMovie(m)) return false;
     if (isStudioFilter) {
       const studio = (m.studioName || '').toLowerCase();
       const desc = (m.preview.description || '').toLowerCase();
@@ -565,21 +576,37 @@ export async function runMovieHarvest(
     ? [{ key: `site:${opts.siteId}`, label: opts.siteId, siteId: opts.siteId }]
     : buildMovieHarvestSources(profile);
 
-  // Live-sync any newly liked studios from ThePornDB /favourites
+  // Live-sync any newly liked studios & performers from ThePornDB /favourites
   if (!opts.siteId) {
     const liveFavs = await tpdb.getFavourites().catch(() => ({ sites: [], performers: [], scenes: [], movies: [] }));
     const existingSourceKeys = new Set(sources.map((s) => s.key));
-    const extraSites: MovieHarvestSource[] = [];
+    const extraSources: MovieHarvestSource[] = [];
     for (const siteId of liveFavs.sites) {
       const key = `site:${siteId}`;
       if (!existingSourceKeys.has(key)) {
         existingSourceKeys.add(key);
-        extraSites.push({ key, label: `TPDB Fav Site ${siteId}`, siteId });
+        extraSources.push({ key, label: `TPDB Fav Site ${siteId}`, siteId });
       }
     }
-    if (extraSites.length > 0) {
-      // Place newly liked TPDB studios right at the front alongside the 6 core studios
-      sources = [...extraSites, ...sources];
+    if (liveFavs.performers.length > 0) {
+      const perfIdx = Math.floor(now / (5 * 60_000)) % liveFavs.performers.length;
+      const pickedPerfs = Array.from(
+        new Set([
+          liveFavs.performers[perfIdx],
+          liveFavs.performers[(perfIdx + 1) % liveFavs.performers.length],
+        ])
+      );
+      for (const pid of pickedPerfs) {
+        const key = `perf:${pid}`;
+        if (!existingSourceKeys.has(key)) {
+          existingSourceKeys.add(key);
+          extraSources.push({ key, label: `TPDB Fav Performer ${pid}`, performerId: pid });
+        }
+      }
+    }
+    if (extraSources.length > 0) {
+      // Place newly liked TPDB studios & rotating favorite performers right at the front alongside the 7 core studios
+      sources = [...extraSources, ...sources];
     }
   }
 
@@ -612,6 +639,7 @@ export async function runMovieHarvest(
         page: currentPage,
         perPage: 25,
         siteId: src.siteId,
+        performerId: src.performerId,
         q: src.q,
       });
       rawFetched += rawPage.length;

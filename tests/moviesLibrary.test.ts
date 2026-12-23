@@ -178,3 +178,120 @@ describe('dedupeMediaItems (StashDB + ThePornDB cross-provider)', () => {
     expect(deduped.map((d) => d.id)).toEqual(['tpdb-1', 'stash-2']);
   });
 });
+
+import {
+  emptyVerifiedLibrary,
+  filterLibraryToTorboxOrEasynews,
+  isTorboxOrEasynewsScene,
+} from '../src/utils/library';
+import {
+  emptyVerifiedMoviesLibrary,
+  isTorboxOrEasynewsMovie,
+  selectLatestStudioMovies,
+  selectMoviesByGenre,
+  selectTagMatchedMovies,
+  selectThrowbackMovies,
+  selectVerifiedMovies,
+} from '../src/utils/moviesLibrary';
+
+describe('TorBox / Easynews-only gating', () => {
+  it('excludes Real-Debrid-only movies from all movie selectors', () => {
+    const lib = emptyVerifiedMoviesLibrary();
+    lib.movies = [
+      {
+        id: 'tpdb:movie:1',
+        preview: { id: 'tpdb:movie:1', type: 'movie', name: 'TorBox Movie', poster: 'https://example.com/1.jpg', genres: ['Mature'] },
+        date: '2016-05-01',
+        studioName: 'Score',
+        isFavoriteStudio: true,
+        tags: ['Mature'],
+        streamSource: 'torbox',
+        verifiedAt: 1,
+      },
+      {
+        id: 'tpdb:movie:2',
+        preview: { id: 'tpdb:movie:2', type: 'movie', name: 'Easynews Movie', poster: 'https://example.com/2.jpg', genres: ['Mature'] },
+        date: '2015-05-01',
+        studioName: 'Mature NL',
+        isFavoriteStudio: true,
+        tags: ['Mature'],
+        streamSource: 'easynews',
+        verifiedAt: 1,
+      },
+      {
+        id: 'tpdb:movie:3',
+        preview: { id: 'tpdb:movie:3', type: 'movie', name: 'RD Only Movie', poster: 'https://example.com/3.jpg', genres: ['Mature'] },
+        date: '2017-05-01',
+        studioName: 'Score',
+        isFavoriteStudio: true,
+        tags: ['Mature'],
+        streamSource: 'rd',
+        verifiedAt: 1,
+      },
+    ];
+
+    expect(lib.movies.filter(isTorboxOrEasynewsMovie).map((m) => m.id)).toEqual([
+      'tpdb:movie:1',
+      'tpdb:movie:2',
+    ]);
+    const profile = emptyTasteProfile();
+    profile.tagWeights = { mature: 5 };
+
+    for (const results of [
+      selectVerifiedMovies(lib, 1, 20),
+      selectLatestStudioMovies(lib, 1, 20),
+      selectTagMatchedMovies(lib, profile, 1, 20),
+      selectThrowbackMovies(lib, 1, 20),
+      selectMoviesByGenre(lib, 'mature', 1, 20),
+      selectMoviesByGenre(lib, 'studio:Score', 1, 20),
+    ]) {
+      expect(results.some((m) => m.id === 'tpdb:movie:3')).toBe(false);
+    }
+  });
+
+  it('excludes Real-Debrid-only scenes via filterLibraryToTorboxOrEasynews', () => {
+    const lib = emptyVerifiedLibrary();
+    lib.scenes = [
+      {
+        id: 'tpdb:scene:1',
+        rawId: '1',
+        preview: { id: 'tpdb:scene:1', type: 'series', name: 'TB Scene' },
+        performerIds: [],
+        performerNames: [],
+        tags: [],
+        popularityScore: 10,
+        streamSource: 'torbox',
+        verifiedAt: 1,
+      },
+      {
+        id: 'tpdb:scene:2',
+        rawId: '2',
+        preview: { id: 'tpdb:scene:2', type: 'series', name: 'EN Scene' },
+        performerIds: [],
+        performerNames: [],
+        tags: [],
+        popularityScore: 10,
+        streamSource: 'easynews',
+        verifiedAt: 1,
+      },
+      {
+        id: 'stash:scene:3',
+        rawId: '3',
+        preview: { id: 'stash:scene:3', type: 'series', name: 'RD Scene' },
+        performerIds: [],
+        performerNames: [],
+        tags: [],
+        popularityScore: 10,
+        streamSource: 'rd',
+        verifiedAt: 1,
+      },
+    ];
+
+    expect(lib.scenes.filter(isTorboxOrEasynewsScene).map((s) => s.id)).toEqual([
+      'tpdb:scene:1',
+      'tpdb:scene:2',
+    ]);
+    const filtered = filterLibraryToTorboxOrEasynews(lib);
+    expect(filtered.scenes.map((s) => s.id)).toEqual(['tpdb:scene:1', 'tpdb:scene:2']);
+  });
+});

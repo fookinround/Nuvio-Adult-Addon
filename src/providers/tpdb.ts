@@ -276,13 +276,18 @@ export class TpdbClient {
     perPage?: number;
     q?: string;
     siteId?: string;
+    performerId?: string;
   } = {}): Promise<NormalizedMediaItem[]> {
-    const numericSiteId = opts.siteId ? await this.resolveSiteNumericId(opts.siteId) : undefined;
+    const [numericSiteId, numericPerformerId] = await Promise.all([
+      opts.siteId ? this.resolveSiteNumericId(opts.siteId) : Promise.resolve(undefined),
+      opts.performerId ? this.resolvePerformerNumericId(opts.performerId) : Promise.resolve(undefined),
+    ]);
     const data = await this.request<{ data?: TpdbSceneRaw[] }>('/movies', {
       page: opts.page ?? 1,
       per_page: Math.min(25, opts.perPage ?? 25),
       q: opts.q,
       site_id: numericSiteId,
+      performer_id: numericPerformerId,
     });
     return (data.data || []).map((item) => normalizeMediaItem(item, 'movie'));
   }

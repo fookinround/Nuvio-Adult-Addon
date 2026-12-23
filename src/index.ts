@@ -175,7 +175,7 @@ app.get('/meta/:type/:id', async (c) => {
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const type = c.req.param('type');
   const rawId = c.req.param('id');
-  const res = await handleMeta(auth.config, rawId);
+  const res = await handleMeta(auth.config, rawId, c.env.ADDON_PREFS);
   triggerMetaPrefetch(c, auth.config, type, rawId);
   return c.json(res);
 });
@@ -185,7 +185,7 @@ app.get('/:config/meta/:type/:id', async (c) => {
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const type = c.req.param('type');
   const rawId = c.req.param('id');
-  const res = await handleMeta(auth.config, rawId);
+  const res = await handleMeta(auth.config, rawId, c.env.ADDON_PREFS);
   triggerMetaPrefetch(c, auth.config, type, rawId);
   return c.json(res);
 });
