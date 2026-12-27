@@ -1,6 +1,6 @@
 import { TorBoxClient } from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
-import { buildSearchQueryWaves } from '../indexers/queryBuilder';
+import { buildSearchQueryWaves, getMinMatchScore } from '../indexers/queryBuilder';
 import { searchKnaben } from '../indexers/torrents';
 import type { ResolvedConfig } from '../types/config';
 import type { NormalizedMediaItem } from '../types/metadata';
@@ -132,7 +132,7 @@ export async function filterInstantPlayableScenes(
               timedOut = true;
               return [];
             });
-            if (hits.some((h) => h.matchScore >= 40)) {
+            if (hits.some((h) => h.matchScore >= getMinMatchScore(entry.item) && !h.isCompilation)) {
               return { entry, hasInstant: true, timedOut: false };
             }
             if (Date.now() - t0 >= TIMEOUT_MS - 150) {
@@ -168,7 +168,7 @@ export async function filterInstantPlayableScenes(
       debridTargets.map(async (entry) => {
         const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
         const validHashes = hits
-          .filter((h) => h.matchScore >= 40 && h.infoHash)
+          .filter((h) => h.matchScore >= getMinMatchScore(entry.item) && !h.isCompilation && h.infoHash)
           .map((h) => h.infoHash!.toLowerCase());
         return { entry, validHashes };
       })

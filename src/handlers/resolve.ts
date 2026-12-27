@@ -1,4 +1,4 @@
-import { RealDebridClient } from '../debrid/realdebrid';
+import { pickRdLink, RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, pickMainVideoFile, TorBoxClient } from '../debrid/torbox';
 import { resolveEasynewsDirectUrl } from '../indexers/easynews';
 import type { ResolvedConfig } from '../types/config';
@@ -9,7 +9,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const RESOLVED_CACHE_ORIGIN = 'https://cache.nuvio-adult.internal/v1-resolved/';
+const RESOLVED_CACHE_ORIGIN = 'https://cache.nuvio-adult.internal/v2-resolved/';
 const RESOLVED_CACHE_TTL_SECONDS = 900; // 15 min local PoP cache for TorBox/RD direct CDN URLs
 
 function buildResolvedCacheKey(protocol: string, payload: ResolveTokenPayload): string {
@@ -91,7 +91,7 @@ export async function preResolveTorboxStream(
     const item = list.find((entry) => entry.id === downloadId);
     if (!item || !isDownloadReady(item)) return;
 
-    const videoFile = pickMainVideoFile(item.files);
+    const videoFile = pickMainVideoFile(item.files, payload.matchHint);
     if (!videoFile) return;
 
     const cdnUrl =
@@ -190,7 +190,11 @@ export async function handleResolve(opts: {
       for (let attempt = 0; attempt < maxPolls; attempt++) {
         const info = await rd.getTorrentInfo(rdId);
         if (info.status === 'downloaded' && info.links && info.links.length > 0) {
-          const directUrl = await rd.unrestrictLink(info.links[0]);
+          const pickedLink = pickRdLink(info, payload.matchHint);
+          if (!pickedLink) {
+            return { status: 502, message: 'Real-Debrid returned no playable file link' };
+          }
+          const directUrl = await rd.unrestrictLink(pickedLink);
           await writeResolvedUrlCache(cacheKey, directUrl);
           return { status: 302, redirectUrl: directUrl, payload };
         }
@@ -257,7 +261,7 @@ export async function handleResolve(opts: {
 
       const item = list.find((entry) => entry.id === downloadId);
       if (item && isDownloadReady(item)) {
-        const videoFile = pickMainVideoFile(item.files);
+        const videoFile = pickMainVideoFile(item.files, payload.matchHint);
         if (videoFile) {
           const cdnUrl =
             protocol === 'usenet'

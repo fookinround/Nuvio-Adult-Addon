@@ -2,7 +2,7 @@ import { RealDebridClient } from '../debrid/realdebrid';
 import { TorBoxClient } from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab } from '../indexers/newznab';
-import { buildSearchQueryWaves } from '../indexers/queryBuilder';
+import { buildSearchQueryWaves, MIN_MOVIE_MATCH_SCORE } from '../indexers/queryBuilder';
 import {
   searchApibay,
   searchBitsearch,
@@ -55,6 +55,7 @@ const INHERENTLY_MATURE_STUDIO_IDS = new Set<string>(
 );
 
 const MOVIES_LIBRARY_KEY = 'verified_movies_v1';
+const CURRENT_MOVIE_MATCH_VERSION = 2;
 const MAX_VERIFIED_MOVIES = 1000;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
 const MIN_FULL_MOVIE_BYTES = 0.8 * 1024 ** 3; // 0.8 GB floor to exclude single-scene clips
@@ -97,7 +98,8 @@ export function isMatureFullMovie(item: NormalizedMediaItem): boolean {
 const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
 
 export function isFullMovieCandidate(hit: IndexerResult): boolean {
-  if (hit.matchScore < 45) return false;
+  if (hit.matchScore < MIN_MOVIE_MATCH_SCORE) return false;
+  if (hit.isCompilation) return false;
   if (SINGLE_SCENE_REGEX.test(hit.title)) return false;
   if (hit.sizeBytes > 0) {
     if (hit.sizeBytes < MIN_FULL_MOVIE_BYTES) return false;
@@ -199,6 +201,7 @@ export interface VerifiedMovieRecord {
   tags?: string[];
   streamSource: 'easynews' | 'torbox' | 'rd';
   verifiedAt: number;
+  matchVersion?: number;
 }
 
 export interface PendingMovieCacheRecord {
@@ -538,6 +541,7 @@ export async function runMovieHarvest(
             tags: p.tags,
             streamSource: 'rd',
             verifiedAt: now,
+          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
           });
           promoted++;
         } else if (
@@ -568,6 +572,7 @@ export async function runMovieHarvest(
           tags: p.tags,
           streamSource: 'torbox',
           verifiedAt: now,
+          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
         });
         promoted++;
       } else if (now - p.queuedAt < STALLED_CACHE_MS) {
@@ -737,6 +742,7 @@ export async function runMovieHarvest(
             tags: entry.item.tags,
             streamSource: 'easynews',
             verifiedAt: now,
+          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
           });
           added++;
         } else if (!timedOut) {
@@ -853,6 +859,7 @@ export async function runMovieHarvest(
           tags: entry.item.tags,
           streamSource: 'torbox',
           verifiedAt: now,
+          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
         });
         added++;
         continue;
@@ -878,6 +885,7 @@ export async function runMovieHarvest(
               tags: entry.item.tags,
               streamSource: 'rd',
               verifiedAt: now,
+          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
             });
             added++;
             continue;
@@ -994,5 +1002,180 @@ export async function runMovieHarvest(
     sourcesChecked,
     rawFetched,
     ...(lastError ? { error: lastError } : {}),
+  };
+}
+
+export interface MovieRevalidateResult {
+  checked: number;
+  kept: number;
+  evicted: number;
+  remainingLegacy: number;
+  totalVerified: number;
+}
+
+/**
+ * Re-verifies legacy KV movies (matchVersion !== 2) under strict matching rules.
+ * Keeps valid movies (stamping matchVersion = 2) and evicts confirmed false positives.
+ */
+export async function revalidateLegacyMovies(
+  config: ResolvedConfig,
+  kv: KVNamespace | undefined,
+  maxChecks = 8
+): Promise<MovieRevalidateResult> {
+  const lib = await loadVerifiedMovies(kv);
+  const legacy = lib.movies.filter((m) => m.matchVersion !== CURRENT_MOVIE_MATCH_VERSION);
+  if (!kv || legacy.length === 0) {
+    return {
+      checked: 0,
+      kept: 0,
+      evicted: 0,
+      remainingLegacy: legacy.length,
+      totalVerified: lib.movies.length,
+    };
+  }
+
+  const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
+  if (!tpdb.isConfigured) {
+    return {
+      checked: 0,
+      kept: 0,
+      evicted: 0,
+      remainingLegacy: legacy.length,
+      totalVerified: lib.movies.length,
+    };
+  }
+
+  const useEasynews = Boolean(
+    config.enableEasynews && config.easynewsUsername && config.easynewsPassword
+  );
+  const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+  const useTorbox = Boolean(config.enableTorrents && torbox.isConfigured);
+
+  const newznabIndexers: Array<{ name: string; baseUrl: string; apiKey: string }> = [];
+  if (config.nzbfinderApiKey) {
+    newznabIndexers.push({ name: 'NZBFinder', baseUrl: config.nzbfinderUrl, apiKey: config.nzbfinderApiKey });
+  }
+  if (config.treasuremapsApiKey) {
+    newznabIndexers.push({ name: 'TreasureMaps', baseUrl: config.treasuremapsUrl, apiKey: config.treasuremapsApiKey });
+  }
+
+  const batch = legacy.slice(0, maxChecks);
+  const now = Date.now();
+  const keptIds = new Map<string, 'easynews' | 'torbox'>();
+  const evictedIds = new Set<string>();
+
+  await Promise.all(
+    batch.map(async (rec) => {
+      const rawId = rec.id.split(':').slice(2).join(':');
+      if (!rawId) return;
+      const item = await tpdb.getMovie(rawId).catch(() => null);
+      if (!item) return; // Upstream failure: skip instead of evicting
+      const { wave1, wave2 } = buildSearchQueryWaves(item);
+      const queries = [...wave1, ...wave2].slice(0, 2);
+      if (queries.length === 0) return;
+
+      let timedOut = false;
+      if (useEasynews) {
+        for (const q of queries) {
+          const t0 = Date.now();
+          const hits = await searchEasynews({
+            username: config.easynewsUsername,
+            password: config.easynewsPassword,
+            query: q,
+            mediaItem: item,
+            timeoutMs: 4200,
+          }).catch(() => {
+            timedOut = true;
+            return [];
+          });
+          if (hits.some(isFullMovieCandidate)) {
+            keptIds.set(rec.id, 'easynews');
+            return;
+          }
+          if (Date.now() - t0 >= 4050) {
+            timedOut = true;
+            break;
+          }
+        }
+      }
+
+      if (useTorbox) {
+        const [knaben, apibay, ...nzbLists] = await Promise.all([
+          searchKnaben(queries[0], item, 4000).catch(() => {
+            timedOut = true;
+            return [];
+          }),
+          searchApibay(queries[0], item, 4000).catch(() => {
+            timedOut = true;
+            return [];
+          }),
+          ...newznabIndexers.map((idx) => searchNewznab(idx, queries[0], item).catch(() => [])),
+        ]);
+        const validTorrents = [...knaben, ...apibay].filter(
+          (h) => isFullMovieCandidate(h) && Boolean(h.infoHash)
+        );
+        const validNzbs = nzbLists.flat().filter((h) => isFullMovieCandidate(h) && Boolean(h.cacheHash));
+        const tHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
+        const uHashes = validNzbs.map((h) => h.cacheHash!.toLowerCase());
+        if (tHashes.length > 0 || uHashes.length > 0) {
+          const [cT, cU] = await Promise.all([
+            tHashes.length > 0
+              ? torbox.checkTorrentCached(tHashes).catch(() => {
+                  timedOut = true;
+                  return new Set<string>();
+                })
+              : Promise.resolve(new Set<string>()),
+            uHashes.length > 0
+              ? torbox.checkUsenetCached(uHashes).catch(() => {
+                  timedOut = true;
+                  return new Set<string>();
+                })
+              : Promise.resolve(new Set<string>()),
+          ]);
+          if (tHashes.some((h) => cT.has(h)) || uHashes.some((h) => cU.has(h))) {
+            keptIds.set(rec.id, 'torbox');
+            return;
+          }
+        }
+      }
+
+      if (!timedOut) {
+        evictedIds.add(rec.id);
+      }
+    })
+  );
+
+  let kept = 0;
+  let evicted = 0;
+  const nextMovies: VerifiedMovieRecord[] = [];
+  for (const m of lib.movies) {
+    if (keptIds.has(m.id)) {
+      kept++;
+      nextMovies.push({
+        ...m,
+        streamSource: keptIds.get(m.id)!,
+        matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+        verifiedAt: now,
+      });
+    } else if (evictedIds.has(m.id)) {
+      evicted++;
+      lib.rejectedIds[m.id] = now;
+    } else {
+      nextMovies.push(m);
+    }
+  }
+
+  lib.movies = nextMovies;
+  if (kept > 0 || evicted > 0) {
+    await saveVerifiedMovies(kv, lib);
+  }
+
+  const remainingLegacy = lib.movies.filter((m) => m.matchVersion !== CURRENT_MOVIE_MATCH_VERSION).length;
+  return {
+    checked: batch.length,
+    kept,
+    evicted,
+    remainingLegacy,
+    totalVerified: lib.movies.length,
   };
 }

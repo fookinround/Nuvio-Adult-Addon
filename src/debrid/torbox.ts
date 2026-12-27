@@ -24,15 +24,50 @@ interface TorBoxEnvelope<T> {
 }
 
 const VIDEO_EXT_REGEX = /\.(mp4|mkv|mov|avi|webm|m4v|wmv|ts|flv)$/i;
+const SKIP_CLIP_REGEX = /\b(sample|trailer|teaser|preview)\b/i;
 
-export function pickMainVideoFile(files?: TorBoxFile[]): TorBoxFile | null {
+function tokenizeForHint(str: string): string[] {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 || /^\d+$/.test(w));
+}
+
+export function pickMainVideoFile(files?: TorBoxFile[], matchHint?: string): TorBoxFile | null {
   if (!files || files.length === 0) return null;
 
   const videoFiles = files.filter((f) => VIDEO_EXT_REGEX.test(f.name || f.short_name || ''));
   const candidates = videoFiles.length > 0 ? videoFiles : files;
 
-  const nonSample = candidates.filter((f) => !/\bsample\b/i.test(f.name || ''));
+  const nonSample = candidates.filter((f) => !SKIP_CLIP_REGEX.test(f.name || f.short_name || ''));
   const pool = nonSample.length > 0 ? nonSample : candidates;
+
+  if (pool.length > 1 && matchHint) {
+    const hintTokens = Array.from(new Set(tokenizeForHint(matchHint)));
+    if (hintTokens.length > 0) {
+      let bestFile: TorBoxFile | null = null;
+      let bestHits = 0;
+      for (const f of pool) {
+        const fileWordSet = new Set(tokenizeForHint(f.name || f.short_name || ''));
+        const hits = hintTokens.filter((t) => fileWordSet.has(t)).length;
+        if (
+          hits > bestHits ||
+          (hits === bestHits && bestFile && f.size > bestFile.size)
+        ) {
+          bestHits = hits;
+          bestFile = f;
+        }
+      }
+      if (bestFile && bestHits >= 2) {
+        return bestFile;
+      }
+    }
+  }
 
   return pool.reduce((best, cur) => (cur.size > best.size ? cur : best), pool[0]);
 }

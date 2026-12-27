@@ -1,5 +1,5 @@
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
-import { parseReleaseInfo, scoreCandidate } from './queryBuilder';
+import { getMinMatchScore, parseReleaseInfo, scoreCandidate } from './queryBuilder';
 
 interface ApibayItem {
   id?: string;
@@ -75,7 +75,7 @@ export async function searchApibay(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 32) continue;
+      if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       const sizeBytes = Number.parseInt(String(item.size ?? '0'), 10) || 0;
       const seeders = Number.parseInt(String(item.seeders ?? '0'), 10) || 0;
@@ -92,6 +92,7 @@ export async function searchApibay(
         codec: info.codec,
         container: info.container,
         isCompilation: info.isCompilation,
+        isSplitScenes: info.isSplitScenes,
         matchScore,
         cacheHash: infoHash,
       });
@@ -156,7 +157,7 @@ export async function searchKnaben(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 32) continue;
+      if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       const origin = hit.cachedOrigin
         ? hit.cachedOrigin.replace(/\s*\(proxy\)/i, '').trim()
@@ -175,6 +176,7 @@ export async function searchKnaben(
         codec: info.codec,
         container: info.container,
         isCompilation: info.isCompilation,
+        isSplitScenes: info.isSplitScenes,
         matchScore,
         cacheHash: infoHash,
       });
@@ -235,7 +237,7 @@ export async function searchSolidtorrents(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 32) continue;
+      if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       results.push({
         title,
@@ -250,6 +252,7 @@ export async function searchSolidtorrents(
         codec: info.codec,
         container: info.container,
         isCompilation: info.isCompilation,
+        isSplitScenes: info.isSplitScenes,
         matchScore,
         cacheHash: infoHash,
       });
@@ -316,7 +319,7 @@ export async function searchBitsearch(
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, mediaItem);
-      if (matchScore < 32) continue;
+      if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       results.push({
         title,
@@ -330,6 +333,7 @@ export async function searchBitsearch(
         codec: info.codec,
         container: info.container,
         isCompilation: info.isCompilation,
+        isSplitScenes: info.isSplitScenes,
         matchScore,
         cacheHash: infoHash,
       });

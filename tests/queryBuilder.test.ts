@@ -75,6 +75,7 @@ describe('queryBuilder', () => {
       container: 'mp4',
       isJunk: false,
       isCompilation: false,
+      isSplitScenes: false,
     });
     expect(parseReleaseInfo('Vixen.25.04.18.Jane.Doe.IMAGESET.zip').isJunk).toBe(true);
     expect(parseReleaseInfo('Vixen.25.04.18.sample.1080p.mp4').isJunk).toBe(true);
@@ -282,6 +283,303 @@ describe('queryBuilder', () => {
     // Wrong volume number (14 or 18) or digit inside "2024"/"1080p" MUST be rejected (<= 15)
     expect(scoreCandidate('MILF.Jugs.Vol.14.2024.1080p.mp4', dvd)).toBeLessThanOrEqual(15);
     expect(scoreCandidate('MILF.Jugs.18.XXX.1080p.mp4', dvd)).toBeLessThanOrEqual(15);
+  });
+});
+
+import { pickRdLink } from '../src/debrid/realdebrid';
+import { pickMainVideoFile } from '../src/debrid/torbox';
+
+describe('strict matching regression suite (live audit cases)', () => {
+  it('rejects wrong-date scene releases even when studio and performer match', () => {
+    const lezley: NormalizedMediaItem = {
+      id: 'lz-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'No cake, no candles, no party. Just Lezley Zen, ready to blow',
+      date: '2026-12-20',
+      site: { id: 's-mfhm', source: 'stash', name: "My Friend's Hot Mom" },
+      performers: [{ id: 'p-lz', source: 'stash', name: 'Lezley Zen', gender: 'FEMALE' }],
+      tags: ['MILF'],
+    };
+    expect(
+      scoreCandidate('MyFriendsHotMom 15 04 16 Lezley Zen XXX 1080p MP4 KTR [XC]', lezley)
+    ).toBeLessThanOrEqual(15);
+    expect(
+      scoreCandidate('MyFriendsHotMom 26 12 20 Lezley Zen XXX 1080p MP4-IEVA [XC]', lezley)
+    ).toBeGreaterThanOrEqual(80);
+
+    const diva: NormalizedMediaItem = {
+      id: 'dm-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'MILFs strap on',
+      date: '2026-12-26',
+      site: { id: 's-pm', source: 'stash', name: 'Prime Mature' },
+      performers: [{ id: 'p-dm', source: 'stash', name: 'Diva Magnetta', gender: 'FEMALE' }],
+      tags: ['Mature'],
+    };
+    expect(
+      scoreCandidate('PrimeMature 26 12 12 Diva Magnetta Hardcore XXX 1080p MP4-WRB', diva)
+    ).toBeLessThanOrEqual(15);
+
+    const kathy: NormalizedMediaItem = {
+      id: 'kd-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Fingers & Toys Hit The Spot For Kathy Deep',
+      date: '2026-12-24',
+      site: { id: 's-pml', source: 'stash', name: 'Porn Mega Load' },
+      performers: [{ id: 'p-kd', source: 'stash', name: 'Kathy Deep', gender: 'FEMALE' }],
+      tags: ['Big Ass'],
+    };
+    expect(
+      scoreCandidate('PornMegaLoad 26 01 23 Kathy Deep Hardcore 42101 XXX 1080p MP4-W', kathy)
+    ).toBeLessThanOrEqual(15);
+  });
+
+  it('rejects cross-studio prefix leaks, wrong actresses, and dropped-initial substring matches', () => {
+    const diva: NormalizedMediaItem = {
+      id: 'dm-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'MILFs strap on',
+      date: '2026-12-26',
+      site: { id: 's-pm', source: 'stash', name: 'Prime Mature' },
+      performers: [{ id: 'p-dm', source: 'stash', name: 'Diva Magnetta', gender: 'FEMALE' }],
+      tags: ['Mature'],
+    };
+    expect(
+      scoreCandidate('FamilyScrew 26 12 24 Diva Magnetta XXX 1080p MP4-WRB [XC]', diva)
+    ).toBeLessThanOrEqual(15);
+
+    const dee: NormalizedMediaItem = {
+      id: 'dw-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Dual Delight- Exploring W/strap on- Starring Dee Williams & Syren De Mer',
+      date: '2025-06-14',
+      site: { id: 's-1111', source: 'stash', name: '1111 Customs' },
+      performers: [
+        { id: 'p-dw', source: 'stash', name: 'Dee Williams', gender: 'FEMALE' },
+        { id: 'p-sdm', source: 'stash', name: 'Syren De Mer', gender: 'FEMALE' },
+      ],
+      tags: [],
+    };
+    expect(
+      scoreCandidate(
+        'AdultTime.25.06.13.Dee.Williams.Aria.Sloane.Elise.Graves.Sugar.Doesnt.Come.For.Free.XXX.1080p.mp4',
+        dee
+      )
+    ).toBeLessThanOrEqual(15);
+
+    const kiki: NormalizedMediaItem = {
+      id: 'kd-2',
+      source: 'stash',
+      kind: 'scene',
+      title: "Busty MILF Kiki D'Aire finds a big cock to suck and fuck",
+      date: '2023-03-10',
+      site: { id: 's-mfhm', source: 'stash', name: "My Friend's Hot Mom" },
+      performers: [{ id: 'p-kiki', source: 'stash', name: 'Kiki Daire', gender: 'FEMALE' }],
+      tags: ['MILF'],
+    };
+    expect(
+      scoreCandidate('MyFriendsHotMom.23.03.17.Athena.Anderson.XXX.1080p.MP4-WRB.mp4', kiki)
+    ).toBeLessThanOrEqual(15);
+
+    const muffmaid: NormalizedMediaItem = {
+      id: 'mm-1',
+      source: 'stash',
+      kind: 'scene',
+      title: "The Muffmaid's Tail: Maya Sinn Eats Out 9 Hairy Mature Women",
+      date: '2026-12-24',
+      site: { id: 's-mnl', source: 'stash', name: 'Mature NL' },
+      performers: [
+        { id: 'p-ac', source: 'stash', name: 'Alexis C', gender: 'FEMALE' },
+        { id: 'p-ms', source: 'stash', name: 'Maya Sinn', gender: 'FEMALE' },
+      ],
+      tags: ['Mature'],
+    };
+    expect(
+      scoreCandidate('StrapLez 26 12 24 Vixi Rafi And Alexis Crystal Playing Your Game 2 XXX 1080p MP4-WRB', muffmaid)
+    ).toBeLessThanOrEqual(15);
+  });
+
+  it('preserves valid title-only, dateless, and abbreviated scene releases', () => {
+    const nurse: NormalizedMediaItem = {
+      id: 'gb-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Nurse on duty, inhibitions off',
+      date: '2026-12-20',
+      site: { id: 's-gb', source: 'stash', name: 'Group Banged' },
+      performers: [{ id: 'p-cc', source: 'stash', name: 'Cony Clay', gender: 'FEMALE' }],
+      tags: [],
+    };
+    expect(
+      scoreCandidate('GroupBanged 26 12 20 Nurse On Duty Inhibitions Off XXX 1080p MP4-WRB [XC]', nurse)
+    ).toBeGreaterThanOrEqual(75);
+
+    const wgp: NormalizedMediaItem = {
+      id: 'wgp-1',
+      source: 'stash',
+      kind: 'scene',
+      title: "Seducing My Husband's Nurse",
+      date: '2023-06-17',
+      site: { id: 's-wgp', source: 'stash', name: 'When Girls Play' },
+      performers: [
+        { id: 'p-cl', source: 'stash', name: 'Coco Lovelock', gender: 'FEMALE' },
+        { id: 'p-el', source: 'stash', name: 'Erica Lauren', gender: 'FEMALE' },
+      ],
+      tags: [],
+    };
+    expect(
+      scoreCandidate('WhenGirlsPlay - Erica Lauren And Coco Lovelock Seducing My Husbands Nurse.mp4', wgp)
+    ).toBeGreaterThanOrEqual(60);
+
+    const sara: NormalizedMediaItem = {
+      id: 'ps-1',
+      source: 'stash',
+      kind: 'scene',
+      title: 'Sara Fucks Her Boyfriend',
+      date: '2023-04-03',
+      site: { id: 's-ps', source: 'stash', name: 'Private Society' },
+      performers: [{ id: 'p-sn', source: 'stash', name: 'Sarah Nikki', gender: 'FEMALE' }],
+      tags: [],
+    };
+    expect(
+      scoreCandidate('Prvs.23.04.03.Sara.Fucks.Her.Boyfriend.mkv', sara)
+    ).toBeGreaterThanOrEqual(60);
+  });
+
+  it('rejects movie month-digit collisions, VR leaks, extra leading words, mainstream movies, and single-scene clips', () => {
+    const boyToy9: NormalizedMediaItem = {
+      id: 'm-bt9',
+      source: 'tpdb',
+      kind: 'movie',
+      title: 'My Grandma And Her Boy Toy 9',
+      date: '2026-12-03',
+      site: { id: '7746', source: 'tpdb', name: 'Mature XXX' },
+      performers: [],
+      tags: ['Granny', 'Mature'],
+    };
+    expect(
+      scoreCandidate('22.09.2024_WEBDL_Yurievij_My.Grandma.and.Her.Boy.Toy.4_Mature.XXX_720p.mp4', boyToy9)
+    ).toBeLessThanOrEqual(15);
+    expect(scoreCandidate('My_Grandma_and_Her_Boy_Toy_9_720.mp4', boyToy9)).toBeGreaterThanOrEqual(68);
+
+    const beyond: NormalizedMediaItem = {
+      id: 'm-bl',
+      source: 'tpdb',
+      kind: 'movie',
+      title: 'Beyond Limits',
+      date: '2026-12-16',
+      site: { id: '9094', source: 'tpdb', name: 'Pure Play Media' },
+      performers: [],
+      tags: [],
+    };
+    expect(parseReleaseInfo('Anna De Ville (CzechVR Fetish 137 Ass Stretched Beyond Limits!)').isJunk).toBe(true);
+    expect(scoreCandidate('Debt Beyond Limits.mp4', beyond, { requireAdultContext: true })).toBeLessThanOrEqual(20);
+    expect(
+      scoreCandidate('beyond.limits.2025.1080p.web.h264-cbfm.mkv', beyond, { requireAdultContext: true })
+    ).toBeLessThanOrEqual(20);
+
+    const lexa: NormalizedMediaItem = {
+      id: 'm-lr',
+      source: 'tpdb',
+      kind: 'movie',
+      title: 'Lexa Raider & Friends',
+      date: '2026-12-15',
+      site: { id: '6485', source: 'tpdb', name: 'Score' },
+      performers: [{ id: 'p-lr', source: 'tpdb', name: 'Lexa Raider', gender: 'FEMALE' }],
+      tags: [],
+    };
+    expect(
+      scoreCandidate('pml.26.01.16.lexa.raider.and.mishellxy.hardcore.42150.mp4', lexa)
+    ).toBeLessThanOrEqual(15);
+
+    const art: NormalizedMediaItem = {
+      id: 'm-art',
+      source: 'tpdb',
+      kind: 'movie',
+      title: 'Art Of Shared Surrender, The',
+      date: '2026-12-02',
+      site: { id: '9094', source: 'tpdb', name: 'Pure Play Media' },
+      performers: [],
+      tags: [],
+    };
+    expect(
+      scoreCandidate('The.Art.of.Shared.Surrender.XXX.WEB-DL.x264.mp4', art, { requireAdultContext: true })
+    ).toBeGreaterThanOrEqual(68);
+  });
+
+  it('ranks Exact Easynews ahead of weaker TorBox, while keeping TorBox #1 inside the same Exact tier', () => {
+    const cfg = resolveConfig({}, { minResolution: 'any', cachedOnly: false });
+    const items: IndexerResult[] = [
+      {
+        title: 'Weaker TorBox 60',
+        protocol: 'torrent',
+        indexer: 'Knaben',
+        sizeBytes: 2e9,
+        resolution: '1080p',
+        container: 'mp4',
+        matchScore: 60,
+        cached: true,
+        cacheHash: 'tb60',
+      },
+      {
+        title: 'Exact Easynews 90',
+        protocol: 'easynews',
+        indexer: 'Easynews',
+        downloadUrl: 'https://members.easynews.com/dl/a.mp4',
+        sizeBytes: 2e9,
+        resolution: '1080p',
+        container: 'mp4',
+        matchScore: 90,
+        cached: true,
+        cacheHash: 'en90',
+      },
+      {
+        title: 'Exact TorBox 85',
+        protocol: 'torrent',
+        indexer: 'Knaben',
+        sizeBytes: 2e9,
+        resolution: '1080p',
+        container: 'mp4',
+        matchScore: 85,
+        cached: true,
+        cacheHash: 'tb85',
+      },
+    ];
+    expect(rankAndFilterResults(items, cfg).map((r) => r.title)).toEqual([
+      'Exact TorBox 85',
+      'Exact Easynews 90',
+      'Weaker TorBox 60',
+    ]);
+  });
+
+  it('picks matching video file by matchHint on TorBox and Real-Debrid multi-file releases', () => {
+    const tbFiles = [
+      { id: 1, name: 'Pack/Other.Actress.Scene.1080p.mp4', size: 3_000_000_000 },
+      { id: 2, name: 'Pack/Lezley.Zen.26.12.20.No.Cake.1080p.mp4', size: 1_500_000_000 },
+      { id: 3, name: 'Pack/Lezley.Zen.Sample.mp4', size: 50_000_000 },
+    ];
+    expect(pickMainVideoFile(tbFiles, 'Lezley Zen No cake 26.12.20')?.id).toBe(2);
+
+    const rdLink = pickRdLink(
+      {
+        id: 'rd1',
+        filename: 'Pack',
+        status: 'downloaded',
+        progress: 100,
+        files: [
+          { id: 1, path: '/Other.Actress.mp4', bytes: 3_000_000_000, selected: 1 },
+          { id: 2, path: '/Lezley.Zen.26.12.20.mp4', bytes: 1_500_000_000, selected: 1 },
+        ],
+        links: ['https://rd/link-other', 'https://rd/link-lezley'],
+      },
+      'Lezley Zen 26.12.20'
+    );
+    expect(rdLink).toBe('https://rd/link-lezley');
   });
 });
 

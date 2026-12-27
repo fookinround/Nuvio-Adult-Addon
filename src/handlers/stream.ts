@@ -5,7 +5,11 @@ import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { searchProwlarr } from '../indexers/prowlarr';
 import {
   buildSearchQueryWaves,
+  EXACT_MATCH_SCORE,
   formatBytes,
+  getMinMatchScore,
+  MIN_MOVIE_MATCH_SCORE,
+  MIN_SCENE_MATCH_SCORE,
   rankAndFilterResults,
 } from '../indexers/queryBuilder';
 import {
@@ -27,13 +31,49 @@ export interface ResolveTokenPayload {
   url?: string;
   magnet?: string;
   title: string;
+  matchHint?: string;
   exp: number; // Unix timestamp (seconds)
 }
 
+interface EdgeSearchCacheEntry {
+  matchHint: string;
+  results: IndexerResult[];
+}
+
 // Local PoP edge cache ONLY with short 10-minute TTL so Easynews sig tokens are ALWAYS fresh & local!
-// v12-search/ includes pre-annotated TorBox checkCached status so /stream skips redundant TorBox calls.
-const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v12-search/';
+// v13-search/ enforces strict matching + stores matchHint for smart multi-file Debrid selection.
+const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v13-search/';
 const EDGE_SEARCH_TTL_SECONDS = 600;
+
+function buildMatchHint(mediaItem: NormalizedMediaItem): string {
+  const females = mediaItem.performers
+    .filter((p) => {
+      const g = (p.gender || '').trim().toUpperCase();
+      return !g || g === 'FEMALE' || g === 'F' || g === 'WOMAN';
+    })
+    .slice(0, 2)
+    .map((p) => p.creditedAs || p.name)
+    .filter(Boolean);
+  const parts = [
+    ...females,
+    mediaItem.title || '',
+    mediaItem.date ? mediaItem.date.slice(2).replace(/-/g, '.') : '',
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.join(' ').replace(/\s+/g, ' ').slice(0, 100);
+}
+
+function formatShortFilename(rawTitle: string): string {
+  const cleaned = rawTitle
+    .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
+    .replace(/\s*\[(xc|xvx|rarbg|eztv|yts)[^\]]*\]/gi, '')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= 58) return cleaned;
+  return `${cleaned.slice(0, 57).trimEnd()}…`;
+}
 
 function getEdgeCache(): Cache | null {
   try {
@@ -43,27 +83,33 @@ function getEdgeCache(): Cache | null {
   }
 }
 
-async function readEdgeSearchCache(sceneId: string): Promise<IndexerResult[] | null> {
+async function readEdgeSearchCache(sceneId: string): Promise<EdgeSearchCacheEntry | null> {
   const cache = getEdgeCache();
   if (!cache) return null;
   try {
     const res = await cache.match(new Request(`${EDGE_SEARCH_PREFIX}${encodeURIComponent(sceneId)}`));
     if (!res) return null;
-    const data = (await res.json()) as IndexerResult[];
-    return Array.isArray(data) && data.length > 0 ? data : null;
+    const data = (await res.json()) as EdgeSearchCacheEntry | IndexerResult[];
+    if (Array.isArray(data)) {
+      return data.length > 0 ? { matchHint: '', results: data } : null;
+    }
+    if (data && Array.isArray(data.results) && data.results.length > 0) {
+      return { matchHint: data.matchHint || '', results: data.results };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-async function writeEdgeSearchCache(sceneId: string, results: IndexerResult[]): Promise<void> {
-  if (results.length === 0) return;
+async function writeEdgeSearchCache(sceneId: string, entry: EdgeSearchCacheEntry): Promise<void> {
+  if (entry.results.length === 0) return;
   const cache = getEdgeCache();
   if (!cache) return;
   try {
     await cache.put(
       new Request(`${EDGE_SEARCH_PREFIX}${encodeURIComponent(sceneId)}`),
-      new Response(JSON.stringify(results), {
+      new Response(JSON.stringify(entry), {
         headers: {
           'Content-Type': 'application/json',
           'Cache-Control': `public, max-age=${EDGE_SEARCH_TTL_SECONDS}`,
@@ -153,11 +199,12 @@ async function searchAllProvidersForScene(
   // Wave 1: Fast 2.8s parallel search across Easynews + Knaben + TPB + NZBFinder + Treasure Maps
   const collected = await runWave(wave1.slice(0, 3), 2800, false);
 
+  const minWaveScore = getMinMatchScore(mediaItem);
   const easynewsHits = collected.filter(
-    (r) => r.protocol === 'easynews' && r.matchScore >= 45
+    (r) => r.protocol === 'easynews' && r.matchScore >= minWaveScore
   ).length;
   const torrentHits = collected.filter(
-    (r) => r.protocol === 'torrent' && r.matchScore >= 45
+    (r) => r.protocol === 'torrent' && r.matchScore >= minWaveScore
   ).length;
 
   // Wave 2: Only when Wave 1 finds sparse results — include BitSearch/SolidTorrents + aliases
@@ -220,13 +267,16 @@ export async function prefetchStreamsForScene(
     const mediaItem = await metadata.getMediaItem(id);
     if (!mediaItem) return;
 
+    const matchHint = buildMatchHint(mediaItem);
     const results = await searchAllProvidersForScene(config, mediaItem);
     if (results.length > 0) {
       await annotateTorboxCacheStatus(config, results);
-      await writeEdgeSearchCache(id, results);
+      await writeEdgeSearchCache(id, { matchHint, results });
 
       // Background pre-resolve #1 TorBox Cached stream's direct CDN URL (using user's real IP for nearest CDN!)
-      const ranked = rankAndFilterResults(results, config);
+      const minScore = getMinMatchScore(mediaItem);
+      const strict = results.filter((r) => r.matchScore >= minScore);
+      const ranked = rankAndFilterResults(strict, config);
       const topCached = ranked.find(
         (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
       );
@@ -239,6 +289,7 @@ export async function prefetchStreamsForScene(
             url: topCached.downloadUrl,
             magnet: topCached.magnetUrl,
             title: topCached.title,
+            matchHint,
             exp: Math.floor(Date.now() / 1000) + 3600,
           },
           userIp
@@ -263,10 +314,10 @@ export async function handleStream(
 ): Promise<{ streams: Stream[] }> {
   const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
 
-  // Check local PoP Edge Cache (already includes TorBox checkCached status!)
-  let allResults: IndexerResult[] | null = await readEdgeSearchCache(id);
+  // Check local PoP Edge Cache (already includes TorBox checkCached status + matchHint!)
+  let cachedEntry: EdgeSearchCacheEntry | null = await readEdgeSearchCache(id);
 
-  if (!allResults) {
+  if (!cachedEntry) {
     const metadata = new MetadataService(config);
     const mediaItem = await metadata.getMediaItem(id);
 
@@ -274,14 +325,18 @@ export async function handleStream(
       return { streams: [] };
     }
 
-    allResults = await searchAllProvidersForScene(config, mediaItem);
-    if (allResults.length > 0) {
-      await annotateTorboxCacheStatus(config, allResults);
-      await writeEdgeSearchCache(id, allResults);
+    const matchHint = buildMatchHint(mediaItem);
+    const results = await searchAllProvidersForScene(config, mediaItem);
+    if (results.length > 0) {
+      await annotateTorboxCacheStatus(config, results);
+      cachedEntry = { matchHint, results };
+      await writeEdgeSearchCache(id, cachedEntry);
     }
   }
 
-  if (!allResults || allResults.length === 0) {
+  const allResults = cachedEntry?.results || [];
+  const matchHint = cachedEntry?.matchHint || '';
+  if (allResults.length === 0) {
     return { streams: [] };
   }
 
@@ -290,41 +345,64 @@ export async function handleStream(
   const useRd = config.enableRealDebrid && config.enableTorrents && realDebrid.isConfigured;
 
   const isFullMovie = id.includes(':movie:');
+  const minScore = isFullMovie ? MIN_MOVIE_MATCH_SCORE : MIN_SCENE_MATCH_SCORE;
   const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
-  const effectiveResults = isFullMovie
-    ? allResults.filter((r) => {
-        if (r.matchScore < 45) return false;
-        if (SINGLE_SCENE_REGEX.test(r.title)) return false;
-        if (r.sizeBytes > 0) {
-          if (r.sizeBytes < 0.8 * 1024 ** 3) return false;
-          if (r.resolution === '2160p' && r.sizeBytes < 1.5 * 1024 ** 3) return false;
-        }
-        return true;
-      })
-    : allResults;
+
+  let effectiveResults = allResults.filter((r) => {
+    if (r.matchScore < minScore) return false;
+    if (isFullMovie) {
+      if (SINGLE_SCENE_REGEX.test(r.title)) return false;
+      if (r.sizeBytes > 0) {
+        if (r.sizeBytes < 0.8 * 1024 ** 3) return false;
+        if (r.resolution === '2160p' && r.sizeBytes < 1.5 * 1024 ** 3) return false;
+      }
+    }
+    return true;
+  });
+
+  // Drop compilations whenever at least one clean non-compilation stream exists
+  const nonComp = effectiveResults.filter((r) => !r.isCompilation && (!r.sizeBytes || r.sizeBytes <= 12 * 1024 ** 3));
+  if (nonComp.length > 0) {
+    effectiveResults = nonComp;
+  }
+
+  // Relative quality pruning: when an exact 80+ match exists, drop far weaker guesses
+  const bestScore = effectiveResults.reduce((max, r) => (r.matchScore > max ? r.matchScore : max), 0);
+  if (bestScore >= 80) {
+    const relFloor = Math.max(minScore, bestScore - 25);
+    effectiveResults = effectiveResults.filter((r) => r.matchScore >= relFloor);
+  }
 
   const ranked = rankAndFilterResults(effectiveResults, config);
   const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 6; // 6-hour token validity
   const prefix = configPrefix ? `/${configPrefix}` : '';
 
-  const easynewsStreams: Stream[] = [];
-  const torboxStreams: Stream[] = [];
-  const rdStreams: Stream[] = [];
+  const exactTorbox: Stream[] = [];
+  const exactEasynews: Stream[] = [];
+  const exactRd: Stream[] = [];
+  const goodTorbox: Stream[] = [];
+  const goodEasynews: Stream[] = [];
+  const goodRd: Stream[] = [];
 
   for (const candidate of ranked) {
+    const isExact = candidate.matchScore >= EXACT_MATCH_SCORE;
+    const matchBadge = isExact ? '🎯 Exact' : '✓ Match';
     const isFastSeekMp4 =
       candidate.container === 'mp4' &&
       (candidate.resolution === '1080p' || candidate.resolution === '720p') &&
       (!candidate.sizeBytes || candidate.sizeBytes <= 3.5 * 1024 ** 3);
     const compactMeta = [
+      matchBadge,
       `📦 ${formatBytes(candidate.sizeBytes)}`,
       candidate.codec ? `🎞️ ${candidate.codec}` : null,
       candidate.container === 'mp4' ? 'MP4' : candidate.container === 'mkv' ? 'MKV' : null,
       isFastSeekMp4 ? '⚡ Fast-Seek' : null,
+      candidate.isSplitScenes ? '📂 Split Scenes' : null,
       candidate.isCompilation ? '📚 Compilation' : null,
     ]
       .filter(Boolean)
       .join(' · ');
+    const shortFile = formatShortFilename(candidate.title);
 
     // 1. Easynews instant HTTPS stream
     if (candidate.protocol === 'easynews' && candidate.downloadUrl) {
@@ -333,14 +411,16 @@ export async function handleStream(
         sceneId: id,
         url: candidate.downloadUrl,
         title: candidate.title,
+        matchHint,
         exp,
       };
       const enToken = await signPayload(enPayload, config.signingSecret);
       const enResolveUrl = `${origin}${prefix}/resolve/easynews/${enToken}`;
 
-      easynewsStreams.push({
+      const target = isExact ? exactEasynews : goodEasynews;
+      target.push({
         name: `⚡ Easynews\n${candidate.resolution}`,
-        description: `${compactMeta} · 🔍 Easynews`,
+        description: `${compactMeta} · 🔍 Easynews\n📄 ${shortFile}`,
         url: enResolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -360,15 +440,17 @@ export async function handleStream(
         url: candidate.downloadUrl,
         magnet: candidate.magnetUrl,
         title: candidate.title,
+        matchHint,
         exp,
       };
       const token = await signPayload(payload, config.signingSecret);
       const resolveUrl = `${origin}${prefix}/resolve/${candidate.protocol}/${token}`;
       const protoLabel = candidate.protocol === 'usenet' ? 'Usenet' : 'Torrent';
 
-      torboxStreams.push({
+      const target = isExact ? exactTorbox : goodTorbox;
+      target.push({
         name: `⚡ TorBox ${protoLabel}\n${candidate.resolution}`,
-        description: `${compactMeta} · 🔍 ${candidate.indexer}`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer}\n📄 ${shortFile}`,
         url: resolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -388,14 +470,16 @@ export async function handleStream(
         sceneId: id,
         magnet,
         title: candidate.title,
+        matchHint,
         exp,
       };
       const rdToken = await signPayload(rdPayload, config.signingSecret);
       const rdResolveUrl = `${origin}${prefix}/resolve/rd/${rdToken}`;
 
-      rdStreams.push({
+      const target = isExact ? exactRd : goodRd;
+      target.push({
         name: `🎬 Real-Debrid\n${candidate.resolution}`,
-        description: `${compactMeta} · 🔍 ${candidate.indexer}`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer}\n📄 ${shortFile}`,
         url: rdResolveUrl,
         behaviorHints: {
           notWebReady: false,
@@ -407,11 +491,17 @@ export async function handleStream(
     }
   }
 
-  // Balanced Top 20: TorBox Cached #1 (0.10s) -> Easynews LAX #2 (0.30s instant) -> Real-Debrid #3
-  const topTorbox = torboxStreams.slice(0, 6);
-  const topEasynews = easynewsStreams.slice(0, 9);
-  const topRd = rdStreams.slice(0, 5);
-  const instantStreams = [...topTorbox, ...topEasynews, ...topRd].slice(0, 20);
+  // Preserve confidence tiers when merging providers:
+  // Tier 1 (Exact >= 75): TorBox #1 -> Easynews LAX #2 -> Real-Debrid #3
+  // Tier 2 (Match < 75):  TorBox #1 -> Easynews LAX #2 -> Real-Debrid #3
+  const instantStreams = [
+    ...exactTorbox.slice(0, 6),
+    ...exactEasynews.slice(0, 9),
+    ...exactRd.slice(0, 5),
+    ...goodTorbox.slice(0, 6),
+    ...goodEasynews.slice(0, 9),
+    ...goodRd.slice(0, 5),
+  ].slice(0, 20);
 
   // Pre-resolve the #1 TorBox Cached CDN URL in background so tapping Play redirects in < 30ms
   const firstTorboxCandidate = ranked.find(
@@ -427,6 +517,7 @@ export async function handleStream(
           url: firstTorboxCandidate.downloadUrl,
           magnet: firstTorboxCandidate.magnetUrl,
           title: firstTorboxCandidate.title,
+          matchHint,
           exp,
         },
         extra.userIp
@@ -440,7 +531,10 @@ export async function handleStream(
 
   // Fallback ONLY when 0 instant streams exist: show clickable "⏳ Cache & Play" NZB/Torrent options
   if (torbox.isConfigured) {
-    const fallbackRanked = rankAndFilterResults(allResults, config, {
+    const strictFallback = allResults.filter(
+      (r) => r.matchScore >= minScore && !r.isCompilation
+    );
+    const fallbackRanked = rankAndFilterResults(strictFallback, config, {
       includeUncachedFallback: true,
     });
     const cacheAndPlayStreams: Stream[] = [];
@@ -455,22 +549,26 @@ export async function handleStream(
         url: candidate.downloadUrl,
         magnet: candidate.magnetUrl,
         title: candidate.title,
+        matchHint,
         exp,
       };
       const token = await signPayload(payload, config.signingSecret);
       const resolveUrl = `${origin}${prefix}/resolve/${candidate.protocol}/${token}`;
       const protoLabel = candidate.protocol === 'usenet' ? 'NZB' : 'Torrent';
+      const matchBadge = candidate.matchScore >= EXACT_MATCH_SCORE ? '🎯 Exact' : '✓ Match';
       const compactMeta = [
+        matchBadge,
         `📦 ${formatBytes(candidate.sizeBytes)}`,
         candidate.codec ? `🎞️ ${candidate.codec}` : null,
-        candidate.isCompilation ? '📚 Compilation' : null,
+        candidate.isSplitScenes ? '📂 Split Scenes' : null,
       ]
         .filter(Boolean)
         .join(' · ');
+      const shortFile = formatShortFilename(candidate.title);
 
       cacheAndPlayStreams.push({
         name: `⏳ Cache & Play (${protoLabel})\n${candidate.resolution}`,
-        description: `${compactMeta} · 🔍 ${candidate.indexer} · Caches in ~1–3m`,
+        description: `${compactMeta} · 🔍 ${candidate.indexer} · Caches in ~1–3m\n📄 ${shortFile}`,
         url: resolveUrl,
         behaviorHints: {
           notWebReady: false,

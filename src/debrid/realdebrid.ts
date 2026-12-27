@@ -15,14 +15,67 @@ export interface RdTorrentInfo {
 }
 
 const VIDEO_EXT_REGEX = /\.(mp4|mkv|mov|avi|webm|m4v|wmv|ts|flv)$/i;
+const SKIP_CLIP_REGEX = /\b(sample|trailer|teaser|preview)\b/i;
 
-export function pickRdVideoFile(files?: RdFile[]): RdFile | null {
+function tokenizeForHint(str: string): string[] {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 || /^\d+$/.test(w));
+}
+
+export function pickRdVideoFile(files?: RdFile[], matchHint?: string): RdFile | null {
   if (!files || files.length === 0) return null;
   const videoFiles = files.filter((f) => VIDEO_EXT_REGEX.test(f.path || ''));
   const candidates = videoFiles.length > 0 ? videoFiles : files;
-  const nonSample = candidates.filter((f) => !/\bsample\b/i.test(f.path || ''));
+  const nonSample = candidates.filter((f) => !SKIP_CLIP_REGEX.test(f.path || ''));
   const pool = nonSample.length > 0 ? nonSample : candidates;
+
+  if (pool.length > 1 && matchHint) {
+    const hintTokens = Array.from(new Set(tokenizeForHint(matchHint)));
+    if (hintTokens.length > 0) {
+      let bestFile: RdFile | null = null;
+      let bestHits = 0;
+      for (const f of pool) {
+        const fileWordSet = new Set(tokenizeForHint(f.path || ''));
+        const hits = hintTokens.filter((t) => fileWordSet.has(t)).length;
+        if (
+          hits > bestHits ||
+          (hits === bestHits && bestFile && f.bytes > bestFile.bytes)
+        ) {
+          bestHits = hits;
+          bestFile = f;
+        }
+      }
+      if (bestFile && bestHits >= 2) {
+        return bestFile;
+      }
+    }
+  }
+
   return pool.reduce((best, cur) => (cur.bytes > best.bytes ? cur : best), pool[0]);
+}
+
+export function pickRdLink(info: RdTorrentInfo, matchHint?: string): string | null {
+  const links = info.links || [];
+  if (links.length === 0) return null;
+  if (links.length === 1) return links[0];
+
+  const selectedFiles = (info.files || []).filter((f) => f.selected === 1);
+  if (selectedFiles.length === links.length) {
+    const best = pickRdVideoFile(selectedFiles, matchHint);
+    if (best) {
+      const idx = selectedFiles.findIndex((f) => f.id === best.id);
+      if (idx >= 0 && links[idx]) return links[idx];
+    }
+  }
+
+  return links[0];
 }
 
 export class RealDebridClient {

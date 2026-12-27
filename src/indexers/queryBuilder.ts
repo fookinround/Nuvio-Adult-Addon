@@ -41,6 +41,14 @@ function compactStudioName(studio: string): string {
   return foldDiacritics(studio).replace(/['’`]/g, '').replace(/[^a-zA-Z0-9]+/g, '').trim();
 }
 
+export const MIN_SCENE_MATCH_SCORE = 55;
+export const MIN_MOVIE_MATCH_SCORE = 60;
+export const EXACT_MATCH_SCORE = 75;
+
+export function getMinMatchScore(item: Pick<NormalizedMediaItem, 'kind'>): number {
+  return item.kind === 'movie' ? MIN_MOVIE_MATCH_SCORE : MIN_SCENE_MATCH_SCORE;
+}
+
 const STUDIO_ABBREVIATIONS: Record<string, string[]> = {
   '50plusmilfs': ['pml', '50plusmilf'],
   '60plusmilfs': ['60plusmilf'],
@@ -54,14 +62,56 @@ const STUDIO_ABBREVIATIONS: Record<string, string[]> = {
   auntjudysxxx: ['auntjudys'],
   momsbangteens: ['mbt'],
   momsteachsex: ['mts'],
+  privatesociety: ['prvs'],
+  pornmegaload: ['pml'],
+  maturenl: ['mnl'],
+  maturexxx: ['mxxx'],
+  adultprime: ['ap'],
 };
 
-function shortTitleWords(title: string, performer?: string): string {
-  const perfTokens = new Set(performer ? tokenize(performer) : []);
-  const words = tokenize(title).filter(
-    (w) => !perfTokens.has(w) && !['the', 'and', 'with', 'for', 'her', 'his', 'from', 'into'].includes(w)
+const GENERIC_RELEASE_PREFIXES = new Set([
+  'www',
+  'xxx',
+  'hd',
+  '4k',
+  '1080p',
+  '720p',
+  '2160p',
+  'webdl',
+  'web',
+  'rip',
+  'new',
+  'mp4',
+  'mkv',
+  'xc',
+  'xvx',
+  'full',
+  'scene',
+  'video',
+  'manyvids',
+  'onlyfans',
+  'clips4sale',
+]);
+
+const ADULT_SIGNAL_REGEX =
+  /\b(xxx|milf|milfs|mature|granny|grannies|gilf|grandma|grandmas|cougar|cougars|bbw|busty|boobs|tits|titty|pussy|cock|dick|cunt|anal|creampie|blowjob|gangbang|threesome|orgy|lesbian|porn|nsfw|hardcore|brazzers|naughtyamerica|realitykings|score|scoreland|maturenl|maturexxx|pureplaymedia|laceystarr|auntjudys|myfriendshotmom|web[\s._-]*dl\.?xxx|xrated|adult)\b/i;
+
+function normalizeArticleTitle(title: string): string {
+  return title.trim().replace(/^(.+?),\s+(the|a|an)$/i, '$2 $1');
+}
+
+function shortTitleWords(title: string, performers?: string | string[], maxWords = 4): string {
+  const perfTokens = new Set<string>();
+  const list = Array.isArray(performers) ? performers : performers ? [performers] : [];
+  for (const p of list) {
+    for (const t of tokenize(p)) perfTokens.add(t);
+  }
+  const words = tokenize(normalizeArticleTitle(title)).filter(
+    (w) =>
+      !perfTokens.has(w) &&
+      !['the', 'and', 'with', 'for', 'her', 'his', 'from', 'into', 'our', 'your', 'that', 'this'].includes(w)
   );
-  return words.slice(0, 4).join(' ');
+  return words.slice(0, maxWords).join(' ');
 }
 
 function isFemale(gender?: string): boolean {
@@ -103,10 +153,6 @@ function pickBestNameForPerformer(
   return name;
 }
 
-function pickPrimaryPerformer(item: NormalizedMediaItem): string | undefined {
-  const perf = getFemalePerformers(item)[0];
-  return perf ? pickBestNameForPerformer(perf, item.title) : undefined;
-}
 
 export interface SearchQueryWaves {
   wave1: string[];
@@ -266,6 +312,7 @@ export function parseReleaseInfo(title: string): {
   container: 'mp4' | 'mkv' | 'other';
   isJunk: boolean;
   isCompilation: boolean;
+  isSplitScenes: boolean;
 } {
   const lower = title.toLowerCase();
 
@@ -288,9 +335,9 @@ export function parseReleaseInfo(title: string): {
   else if (/(\.mkv|\bmkv\b)/i.test(lower)) container = 'mkv';
 
   const isVr =
-    /\b(vr|180x180|360|oculus|quest|sbs|fisheye|3dh|mkv180|gearvr|cardboard|vr180|lr_180|tb_180)\b/.test(
+    /\b(vr|180x180|360|180deg|360deg|oculus|quest|sbs|fisheye|3dh|mkv180|gearvr|cardboard|vr180|vr360|lr_180|tb_180|psvr|sexlikereal|virtualrealporn|virtualtaboo|czechvr|vrbangers|wankzvr|badoinkvr|vrconk|vrhush|vrintimacy|vrsolos|vrporn|vrallure|vrcosplay|vrlatina|realjamvr|naughtyamericavr|milfvr|povvr|babevr|stripzvr|kinkvr|sexvr|fuckvr|pornvr)\b/.test(
       lower
-    );
+    ) || /\b(?!dvr\b|nvr\b|avr\b|svr\b|ovr\b)[a-z]{3,}vr\b/.test(lower);
 
   const isJunk =
     isVr ||
@@ -304,7 +351,9 @@ export function parseReleaseInfo(title: string): {
       lower
     );
 
-  return { resolution, codec, container, isJunk, isCompilation };
+  const isSplitScenes = /\bsplit[\s._-]*scenes?\b/i.test(lower);
+
+  return { resolution, codec, container, isJunk, isCompilation, isSplitScenes };
 }
 
 function extractReleaseDateMs(releaseTitle: string): number | null {
@@ -332,11 +381,142 @@ function extractReleaseDateMs(releaseTitle: string): number | null {
   return null;
 }
 
+function extractReleaseYears(releaseTitle: string): number[] {
+  const matches = releaseTitle.match(/(?:^|[^0-9])(199\d|20[0-3]\d)(?:$|[^0-9])/g) || [];
+  const years: number[] = [];
+  for (const m of matches) {
+    const num = Number.parseInt(m.replace(/\D/g, ''), 10);
+    if (num >= 1990 && num <= 2035 && !years.includes(num)) years.push(num);
+  }
+  return years;
+}
+
+function hasConsecutiveTokens(haystack: string[], needle: string[]): number {
+  if (needle.length === 0 || needle.length > haystack.length) return -1;
+  outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function matchesPerformerName(
+  cand: string,
+  releaseWordList: string[],
+  releaseWordSet: Set<string>,
+  releaseCompact: string
+): 'full' | 'single' | 'none' {
+  const candWords = cleanToken(cand).split(/\s+/).filter(Boolean);
+  if (candWords.length === 0) return 'none';
+
+  // Single-word stage names (e.g. "Amanda", "Terra"): conservative whole-word match only
+  if (candWords.length === 1) {
+    return candWords[0].length >= 4 && releaseWordSet.has(candWords[0]) ? 'single' : 'none';
+  }
+
+  // Names containing a 1-letter initial (e.g. "Alexis C"): require exact consecutive token match
+  if (candWords.some((w) => w.length === 1)) {
+    return hasConsecutiveTokens(releaseWordList, candWords) !== -1 ? 'full' : 'none';
+  }
+
+  // 2+ word names (all length >= 2): whole-word match, compacted full name (>=7 chars), or 2+ words of 3+ word name
+  if (candWords.every((w) => releaseWordSet.has(w))) return 'full';
+
+  const candCompact = compactAlphaNum(cand);
+  if (candCompact.length >= 7 && releaseCompact.includes(candCompact)) return 'full';
+
+  if (candWords.length >= 3) {
+    const hits = candWords.filter((w) => w.length >= 3 && releaseWordSet.has(w)).length;
+    if (hits >= 2) return 'full';
+  }
+
+  return 'none';
+}
+
+function extractStudioPrefix(releaseTitle: string): string | null {
+  const trimmed = releaseTitle.trim();
+  const bracketMatch = trimmed.match(/^\[([A-Za-z0-9][A-Za-z0-9\s._\-]{1,28})\]/);
+  if (bracketMatch) {
+    const candidate = compactAlphaNum(bracketMatch[1]);
+    if (candidate.length >= 3 && !GENERIC_RELEASE_PREFIXES.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  const datePrefixMatch = trimmed.match(
+    /^([A-Za-z0-9][A-Za-z0-9._\-\s]{1,28}?)[.\-\s_]+(?:\d{2,4})[.\-\s_]\d{2}[.\-\s_]\d{2}(?:$|[^0-9])/
+  );
+  if (datePrefixMatch) {
+    const raw = datePrefixMatch[1].trim();
+    // Skip prefixes that are just multiple words clearly representing a sentence
+    const parts = raw.split(/[.\-\s_]+/).filter(Boolean);
+    if (parts.length <= 3) {
+      const candidate = compactAlphaNum(raw);
+      if (candidate.length >= 3 && !GENERIC_RELEASE_PREFIXES.has(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+const ALLOWED_MOVIE_LEADING_WORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'xxx',
+  'webdl',
+  'web',
+  'dl',
+  'dvdrip',
+  'bdrip',
+  'full',
+  'movie',
+  'hd',
+  'fhd',
+  'uhd',
+  'new',
+  'yurievij',
+  'wrb',
+  'ieva',
+  'vsex',
+  'ktr',
+  'xfans',
+  'score',
+  'scoreland',
+  'mature',
+  'maturenl',
+  'maturexxx',
+  'pureplay',
+  'pureplaymedia',
+  'avalon',
+  'laceystarr',
+  'pornmegaload',
+  'pml',
+  'olderwomen',
+  'mp4',
+  'mkv',
+]);
+
+const VOLUME_JOINER_WORDS = new Set(['vol', 'volume', 'part', 'pt', 'no', 'num', 'chapter', 'disc', 'disk', 'cd']);
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Computes a 0-100 relevance score comparing a Usenet/torrent release title to a NormalizedMediaItem.
  */
-export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem): number {
+export function scoreCandidate(
+  releaseTitle: string,
+  item: NormalizedMediaItem,
+  opts: { requireAdultContext?: boolean } = {}
+): number {
   const normRelease = cleanToken(releaseTitle);
+  const releaseWordList = normRelease.split(/\s+/).filter(Boolean);
+  const releaseWordSet = new Set(releaseWordList);
   const releaseTokens = new Set(tokenize(releaseTitle));
   const releaseCompact = compactAlphaNum(releaseTitle);
   let score = 0;
@@ -351,7 +531,10 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
 
   // Studio / Parent Network / Studio Abbreviation match
   let studioMatched = false;
+  let networkMatched = false;
+  const studioWordTokens = new Set<string>();
   if (item.site?.name) {
+    for (const w of cleanToken(item.site.name).split(/\s+/).filter(Boolean)) studioWordTokens.add(w);
     const studioCompact = compactAlphaNum(item.site.name);
     const studioBase = studioCompact.replace(/(xxx|com|net|tv)$/, '');
     const abbrevs = STUDIO_ABBREVIATIONS[studioCompact] || [];
@@ -367,20 +550,234 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
     }
   }
   if (!studioMatched && item.site?.network) {
+    for (const w of cleanToken(item.site.network).split(/\s+/).filter(Boolean)) studioWordTokens.add(w);
     const netCompact = compactAlphaNum(item.site.network);
     const netBase = netCompact.replace(/(network|mediagroup|group|xxx|com|net|tv)$/, '');
     if (netCompact.length >= 4 && releaseCompact.includes(netCompact)) {
       score += 20;
+      networkMatched = true;
     } else if (netBase.length >= 4 && releaseCompact.includes(netBase)) {
       score += 18;
+      networkMatched = true;
     }
   }
 
-  // Date match (exact day = +35, ±3d = +25, ±7d = +18, ±30d = +12, same year = +8)
+  // Performer match: whole-word matching (preserves initials like "Alexis C", treats single-word names conservatively)
+  let femaleFullHits = 0;
+  let femaleSingleHits = 0;
+  let otherHits = 0;
+  const allPerformerNames: string[] = [];
+
+  for (const performer of item.performers) {
+    const candidateNames = [
+      performer.creditedAs,
+      performer.name,
+      ...(performer.aliases || []),
+    ].filter((n): n is string => Boolean(n && n.trim().length >= 3));
+    if (performer.creditedAs) allPerformerNames.push(performer.creditedAs);
+    if (performer.name) allPerformerNames.push(performer.name);
+
+    let bestMatch: 'full' | 'single' | 'none' = 'none';
+    for (const cand of candidateNames) {
+      const m = matchesPerformerName(cand, releaseWordList, releaseWordSet, releaseCompact);
+      if (m === 'full') {
+        bestMatch = 'full';
+        break;
+      }
+      if (m === 'single') bestMatch = 'single';
+    }
+
+    if (bestMatch !== 'none') {
+      if (isFemale(performer.gender) || !performer.gender) {
+        if (bestMatch === 'full') femaleFullHits += 1;
+        else femaleSingleHits += 1;
+      } else {
+        otherHits += 1;
+      }
+    }
+  }
+  const femaleHits = femaleFullHits + femaleSingleHits;
+  if (femaleFullHits > 0) {
+    score += Math.min(40, femaleFullHits * 25);
+  } else if (femaleSingleHits > 0) {
+    score += 15;
+  } else if (otherHits > 0) {
+    score += 5;
+  }
+
+  // Whole-word title token overlap (excludes ALL performer names to avoid double counting)
+  const titleTokens = tokenize(shortTitleWords(item.title, allPerformerNames, 6));
+  let titleHits = 0;
+  if (titleTokens.length > 0) {
+    titleHits = titleTokens.filter(
+      (t) =>
+        releaseWordSet.has(t) ||
+        (t.endsWith('s') && t.length >= 4 && releaseWordSet.has(t.slice(0, -1))) ||
+        releaseWordSet.has(`${t}s`)
+    ).length;
+    score += Math.round((titleHits / titleTokens.length) * 25);
+  }
+  const titleRatio = titleTokens.length > 0 ? titleHits / titleTokens.length : 0;
+  const hasStrongTitleMatch =
+    (titleHits >= 2 && titleRatio >= 0.5) || (titleHits >= 3 && titleRatio >= 0.4);
+  const hasVeryStrongTitleMatch = titleHits >= 3 && titleRatio >= 0.6;
+
+  // ---- FULL MOVIE STRICT MATCHING ----
+  if (item.kind === 'movie') {
+    const normalizedMovieTitle = normalizeArticleTitle(item.title || '');
+    const cleanMovie = cleanToken(normalizedMovieTitle)
+      .replace(/\b(vol|volume)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Strip dates, tech tags, and standalone 4-digit years BEFORE volume & title tokenizing
+    // so month "09" in "22.09.2024" can never satisfy Volume "9"
+    const releaseWithoutDates = releaseTitle
+      .replace(/\b\d{2,4}[.\-_\s]\d{2}[.\-_\s]\d{2,4}\b/g, ' ')
+      .replace(
+        /\b(2160p|1080p|720p|480p|360p|4k|uhd|x264|x265|h\.?264|h\.?265|hevc|avc|web[\s._-]*dl|webrip|dvdrip|bdrip|mp4|mkv|avi|wmv|mov)\b/gi,
+        ' '
+      )
+      .replace(/\b(?:19\d{2}|20\d{2})\b/g, ' ');
+
+    const releaseTitleClean = cleanToken(releaseWithoutDates)
+      .replace(/\bvol(?:ume)?\s*0*(\d+)\b/g, 'vol $1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const relTokens = releaseTitleClean
+      .split(' ')
+      .map((t) => t.replace(/^0+(\d+)$/, '$1'))
+      .filter(Boolean);
+    const relTokenSet = new Set(relTokens);
+
+    const volMatch = cleanMovie.match(/^(.*?)\s+0*(\d{1,2})$/);
+    const baseTitle = volMatch ? volMatch[1].trim() : cleanMovie;
+    const expectedVol = volMatch ? String(Number.parseInt(volMatch[2], 10)) : null;
+    const baseWords = baseTitle
+      .split(' ')
+      .map((w) => w.replace(/^0+(\d+)$/, '$1'))
+      .filter((w) => w.length >= 2 || /^\d+$/.test(w));
+
+    // Reject date-stamped single-scene site rips (e.g. pml.26.01.16.lexa.raider...) unless all base title words match
+    const isDateStampedScene = /^[A-Za-z0-9]+[.\-\s_]\d{2}[.\-\s_]\d{2}[.\-\s_]\d{2}[.\-\s_]/.test(
+      releaseTitle.trim()
+    );
+    if (isDateStampedScene) {
+      const allBasePresent = baseWords.length > 0 && baseWords.every((w) => relTokenSet.has(w));
+      if (!allBasePresent) return Math.min(score, 10);
+    }
+
+    // Locate base title phrase / trailing anchor in relTokens for adjacent volume verification
+    const phraseIdx =
+      baseWords.length >= 1 ? hasConsecutiveTokens(relTokens, baseWords) : -1;
+    let anchorEndIdx = -1;
+    if (phraseIdx !== -1) {
+      anchorEndIdx = phraseIdx + baseWords.length;
+    } else if (baseWords.length >= 2) {
+      const tail2 = baseWords.slice(-2);
+      const tailIdx = hasConsecutiveTokens(relTokens, tail2);
+      if (tailIdx !== -1) anchorEndIdx = tailIdx + 2;
+    }
+
+    // Adjacent Volume Verification
+    let adjacentNum: string | null = null;
+    if (anchorEndIdx !== -1) {
+      let inspect = anchorEndIdx;
+      while (inspect < relTokens.length && inspect < anchorEndIdx + 2 && VOLUME_JOINER_WORDS.has(relTokens[inspect])) {
+        inspect++;
+      }
+      if (inspect < relTokens.length && /^\d{1,2}$/.test(relTokens[inspect])) {
+        adjacentNum = String(Number.parseInt(relTokens[inspect], 10));
+      }
+    }
+
+    if (expectedVol) {
+      if (anchorEndIdx !== -1) {
+        if (adjacentNum !== expectedVol) {
+          return Math.min(score, 10);
+        }
+      } else if (!relTokenSet.has(expectedVol)) {
+        return Math.min(score, 10);
+      }
+    } else if (adjacentNum !== null) {
+      const numVal = Number.parseInt(adjacentNum, 10);
+      if (numVal >= 2 && numVal <= 99) {
+        return Math.min(score, 10);
+      }
+    }
+
+    // Mandatory title coverage
+    if (baseWords.length === 0) return Math.min(score, 15);
+    const matchedBase = baseWords.filter((w) => relTokenSet.has(w)).length;
+    const baseRatio = matchedBase / baseWords.length;
+    const hasConsecutiveBase =
+      baseTitle.length >= 4 &&
+      new RegExp(`(?:^|\\s)${escapeRegex(baseWords.join(' '))}(?:$|\\s)`).test(
+        relTokens.join(' ')
+      );
+
+    if (baseRatio < 0.8 || (baseWords.length <= 3 && !hasConsecutiveBase)) {
+      return Math.min(score, 15);
+    }
+
+    // Extra leading title word guard (blocks "Debt Beyond Limits", "Ass Stretched Beyond Limits")
+    if (baseWords.length <= 3 && !expectedVol && phraseIdx > 0 && !studioMatched && femaleFullHits === 0) {
+      const prevToken = relTokens[phraseIdx - 1];
+      const allowedPrev =
+        ALLOWED_MOVIE_LEADING_WORDS.has(prevToken) ||
+        studioWordTokens.has(prevToken) ||
+        /\d/.test(prevToken);
+      if (!allowedPrev) {
+        return Math.min(score, 20);
+      }
+    }
+
+    // Year mismatch guard
+    const targetYear =
+      item.date && item.date.length >= 4 ? Number.parseInt(item.date.slice(0, 4), 10) : NaN;
+    const relYears = extractReleaseYears(releaseTitle);
+    const yearWithin1 =
+      !Number.isNaN(targetYear) && relYears.some((y) => Math.abs(y - targetYear) <= 1);
+    if (
+      !Number.isNaN(targetYear) &&
+      relYears.length > 0 &&
+      !yearWithin1 &&
+      !studioMatched &&
+      femaleFullHits === 0
+    ) {
+      return Math.min(score, 15);
+    }
+
+    // Adult-context guard for unscoped indexers (e.g. Easynews movies)
+    if (opts.requireAdultContext) {
+      const hasAdultSignal =
+        ADULT_SIGNAL_REGEX.test(item.title) ||
+        ADULT_SIGNAL_REGEX.test(releaseTitle) ||
+        studioMatched ||
+        femaleFullHits > 0;
+      if (!hasAdultSignal) {
+        return Math.min(score, 20);
+      }
+    }
+
+    const movieScore =
+      (baseRatio >= 0.99 ? 72 : 62) +
+      (expectedVol ? 10 : 0) +
+      (studioMatched ? 12 : 0) +
+      (femaleFullHits > 0 ? 10 : 0) +
+      (yearWithin1 ? 6 : 0) +
+      (/\bxxx\b/i.test(releaseTitle) ? 4 : 0);
+
+    return Math.min(100, movieScore);
+  }
+
+  // ---- SCENE & JAV STRICT MATCHING ----
   let dateMatched = false;
   if (item.date && item.date.length >= 10) {
     const targetMs = Date.parse(`${item.date.slice(0, 10)}T00:00:00Z`);
+    const targetYear = Number.parseInt(item.date.slice(0, 4), 10);
     const relMs = extractReleaseDateMs(releaseTitle);
+
     if (!Number.isNaN(targetMs) && relMs !== null) {
       const diffDays = Math.abs(relMs - targetMs) / (1000 * 60 * 60 * 24);
       if (diffDays === 0) {
@@ -392,121 +789,82 @@ export function scoreCandidate(releaseTitle: string, item: NormalizedMediaItem):
       } else if (diffDays <= 7) {
         score += 18;
         dateMatched = true;
-      } else if (diffDays <= 30) {
-        score += 12;
+      } else if (diffDays <= 10) {
+        score += 10;
         dateMatched = true;
-      }
-    }
-    if (!dateMatched) {
-      const year = item.date.slice(0, 4);
-      if (year && new RegExp(`(?:^|[^0-9])${year}(?:$|[^0-9])`).test(releaseTitle)) {
-        score += 8;
-      }
-    }
-  }
-
-  // Performer match: strongly weight female lead performer(s) over male co-stars (including creditedAs & all aliases)
-  let femaleHits = 0;
-  let otherHits = 0;
-  for (const performer of item.performers) {
-    const candidateNames = [
-      performer.creditedAs,
-      performer.name,
-      ...(performer.aliases || []),
-    ].filter((n): n is string => Boolean(n && n.trim().length >= 3));
-
-    const matched = candidateNames.some((cand) => {
-      const pTokens = tokenize(cand);
-      if (pTokens.length === 0) return false;
-      if (pTokens.every((t) => normRelease.includes(t))) return true;
-      // For 3+ word names (e.g. "Charice Pixel Pixie"), matching 2+ distinct words counts
-      if (pTokens.length >= 3) {
-        const hits = pTokens.filter((t) => normRelease.includes(t)).length;
-        if (hits >= 2) return true;
-      }
-      return false;
-    });
-    if (matched) {
-      if (isFemale(performer.gender) || !performer.gender) {
-        femaleHits += 1;
       } else {
-        otherHits += 1;
-      }
-    }
-  }
-  if (femaleHits > 0) {
-    score += Math.min(35, femaleHits * 25);
-  } else if (otherHits > 0) {
-    score += 5;
-  }
-
-  // Title token overlap (up to +25, ignoring performer name & stop words)
-  const titleTokens = tokenize(shortTitleWords(item.title, pickPrimaryPerformer(item)));
-  let titleHits = 0;
-  if (titleTokens.length > 0) {
-    titleHits = titleTokens.filter((t) => normRelease.includes(t)).length;
-    score += Math.round((titleHits / titleTokens.length) * 25);
-  }
-
-  // Full Movie DVD title & strict volume-number matching (prevents wrong-volume & substring false positives)
-  if (item.kind === 'movie') {
-    const cleanMovie = cleanToken(item.title)
-      .replace(/\b(vol|volume)\b/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const movieWords = cleanMovie.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w));
-
-    // Tokenize release with leading-zero normalization (e.g. "08" -> "8", "vol08" -> "vol" + "8")
-    const releaseNormTokens = new Set(
-      normRelease
-        .replace(/\bvol(?:ume)?\s*0*(\d+)\b/g, 'vol $1')
-        .split(' ')
-        .map((t) => t.replace(/^0+(\d+)$/, '$1'))
-        .filter(Boolean)
-    );
-
-    // Check if the movie title specifies a volume/installment number (e.g. "MILF Jugs 8", "Ass Fucked Moms 2")
-    const volMatch = cleanMovie.match(/^(.*?)\s+0*(\d{1,2})$/);
-    const expectedVol = volMatch ? String(Number.parseInt(volMatch[2], 10)) : null;
-
-    if (expectedVol && !releaseNormTokens.has(expectedVol)) {
-      // Wrong or missing volume number (e.g. matched "MILF Jugs 14" or "2024 mp4" instead of "MILF Jugs 8")
-      return Math.min(score, 15);
-    }
-
-    if (movieWords.length > 0) {
-      const matchedWords = movieWords.filter((w) => {
-        const wNorm = w.replace(/^0+(\d+)$/, '$1');
-        return releaseNormTokens.has(wNorm);
-      }).length;
-      const ratio = matchedWords / movieWords.length;
-
-      // For short generic titles (<= 3 words without volume number, e.g. "Fresh And Wet"),
-      // require the exact consecutive phrase or studio/performer corroboration
-      const hasConsecutivePhrase =
-        cleanMovie.length >= 6 &&
-        new RegExp(`(?:^|\\s)${cleanMovie.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`).test(
-          normRelease
-        );
-
-      if (ratio >= 0.99 && movieWords.length >= 2) {
-        if (movieWords.length <= 3 && !expectedVol && !hasConsecutivePhrase && !studioMatched && femaleHits === 0) {
-          score = Math.min(score, 30);
+        // Explicit wrong release date (> 10 days off)
+        if (hasVeryStrongTitleMatch && femaleFullHits > 0 && diffDays <= 90) {
+          score -= 15;
         } else {
-          score = Math.max(score, 68);
+          return Math.min(Math.max(0, score), 15);
         }
-      } else if (ratio >= 0.8 && matchedWords >= 3 && (!expectedVol || releaseNormTokens.has(expectedVol))) {
-        score = Math.max(score, 52);
+      }
+    } else if (!Number.isNaN(targetYear)) {
+      const relYears = extractReleaseYears(releaseTitle);
+      if (relYears.includes(targetYear)) {
+        score += 8;
+      } else if (relYears.length > 0 && !hasStrongTitleMatch) {
+        const minYearDiff = Math.min(...relYears.map((y) => Math.abs(y - targetYear)));
+        if (minYearDiff >= 2) {
+          return Math.min(Math.max(0, score), 20);
+        }
+        score -= 20;
       }
     }
   }
 
-  // Relaxed niche/indie boost: Performer + (2+ title words OR date within ±30d) is a reliable niche match
-  if (femaleHits > 0 && (titleHits >= 2 || dateMatched) && score < 40) {
+  // Cross-studio prefix conflict guard (e.g. FamilyScrew / AdultTime / BellesaBlindDate for another studio)
+  if (item.kind === 'scene' && item.site?.name && !studioMatched && !networkMatched) {
+    const prefix = extractStudioPrefix(releaseTitle);
+    if (prefix) {
+      const prefixMatchesPerformer = item.performers.some((p) => {
+        const names = [p.creditedAs, p.name, ...(p.aliases || [])].filter(
+          (n): n is string => Boolean(n && n.trim().length >= 3)
+        );
+        return names.some((n) => {
+          const nc = compactAlphaNum(n);
+          return nc.length >= 4 && (prefix === nc || nc.includes(prefix) || prefix.includes(nc));
+        });
+      });
+      if (!prefixMatchesPerformer && !hasStrongTitleMatch) {
+        return Math.min(Math.max(0, score), 15);
+      }
+    }
+  }
+
+  // Mandatory scene identity anchor (must match a female performer OR strong title)
+  if (item.kind === 'scene') {
+    const hasKnownFemaleCast = item.performers.some(
+      (p) => isFemale(p.gender) || !p.gender
+    );
+    if (hasKnownFemaleCast && femaleHits === 0 && !hasStrongTitleMatch) {
+      return Math.min(Math.max(0, score), 15);
+    }
+    if (item.site?.name && !studioMatched && !networkMatched && !hasStrongTitleMatch) {
+      score = Math.min(score, 35);
+    }
+    if (
+      femaleFullHits === 0 &&
+      femaleSingleHits > 0 &&
+      !studioMatched &&
+      !networkMatched &&
+      !hasStrongTitleMatch
+    ) {
+      score = Math.min(score, 35);
+    }
+    // Indie/niche exact-title boost when full female performer + strong title both match
+    if (femaleFullHits > 0 && hasStrongTitleMatch && score < 58) {
+      score = 58;
+    }
+  }
+
+  // Keep slight bonus signal when female + date match without capping valid studio+date+performer hits
+  if (femaleFullHits > 0 && dateMatched && score < 40 && (studioMatched || networkMatched || hasStrongTitleMatch)) {
     score = 40;
   }
 
-  return Math.min(100, score);
+  return Math.max(0, Math.min(100, score));
 }
 
 export function formatBytes(bytes: number): string {
@@ -573,29 +931,38 @@ export function rankAndFilterResults(
     const compDiff = Number(Boolean(a.isCompilation)) - Number(Boolean(b.isCompilation));
     if (compDiff !== 0) return compDiff;
 
-    // 2. Provider tier: Easynews #1 -> TorBox Cached #2 -> Torrent/RD #3 -> Uncached NZB #4
+    // 2. Match Confidence Tier: Exact Match (>= 75) ALWAYS ahead of Verified Match (55-74)
+    const aConf = a.matchScore >= EXACT_MATCH_SCORE ? 2 : 1;
+    const bConf = b.matchScore >= EXACT_MATCH_SCORE ? 2 : 1;
+    if (aConf !== bConf) return bConf - aConf;
+
+    // 3. Within the same confidence tier: TorBox Cached #1 -> Easynews LAX #2 -> RD/Torrent #3 -> Uncached NZB #4
     const provDiff = providerRank(b) - providerRank(a);
     if (provDiff !== 0) return provDiff;
 
-    // 3. Match score tier (buckets of 15 points)
-    const scoreTierDiff = Math.floor(b.matchScore / 15) - Math.floor(a.matchScore / 15);
+    // 4. Single-file releases ahead of split-scene packs
+    const splitDiff = Number(Boolean(a.isSplitScenes)) - Number(Boolean(b.isSplitScenes));
+    if (splitDiff !== 0) return splitDiff;
+
+    // 5. Match score bucket (buckets of 10 points)
+    const scoreTierDiff = Math.floor(b.matchScore / 10) - Math.floor(a.matchScore / 10);
     if (scoreTierDiff !== 0) return scoreTierDiff;
 
-    // 4. Strongly prefer fast-seek .mp4 over .mkv (critical for instant iPad scrubbing)
+    // 6. Strongly prefer fast-seek .mp4 over .mkv (critical for instant iPad scrubbing)
     const aMp4 = a.container === 'mp4' ? 2 : a.container === 'mkv' ? 0 : 1;
     const bMp4 = b.container === 'mp4' ? 2 : b.container === 'mkv' ? 0 : 1;
     if (aMp4 !== bMp4) return bMp4 - aMp4;
 
-    // 5. Resolution: 1080p first for fast iPad scrubbing, then 4K, 720p, SD
+    // 7. Resolution: 1080p first for fast iPad scrubbing, then 4K, 720p, SD
     const resDiff = IPAD_RES_PREFERENCE[b.resolution] - IPAD_RES_PREFERENCE[a.resolution];
     if (resDiff !== 0) return resDiff;
 
-    // 6. Prefer H.264 for widest iPad hardware-decoding compatibility & fastest scrubbing
+    // 8. Prefer H.264 for widest iPad hardware-decoding compatibility & fastest scrubbing
     const aH264 = a.codec === 'H.264' ? 1 : 0;
     const bH264 = b.codec === 'H.264' ? 1 : 0;
     if (aH264 !== bH264) return bH264 - aH264;
 
-    // 7. Prefer balanced 1.0-3.5 GB sweet spot for 1080p
+    // 9. Prefer balanced 1.0-3.5 GB sweet spot for 1080p
     const aSweet = is1080pSweetSpot(a) ? 1 : 0;
     const bSweet = is1080pSweetSpot(b) ? 1 : 0;
     if (aSweet !== bSweet) return bSweet - aSweet;

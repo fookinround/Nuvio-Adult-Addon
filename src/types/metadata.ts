@@ -59,6 +59,7 @@ export interface IndexerResult {
   codec?: string;
   container?: 'mp4' | 'mkv' | 'other';
   isCompilation?: boolean;
+  isSplitScenes?: boolean;
   matchScore: number;
   cached?: boolean;
   cacheHash?: string;

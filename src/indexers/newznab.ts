@@ -1,7 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import { md5Hex } from '../utils/crypto';
-import { parseReleaseInfo, scoreCandidate } from './queryBuilder';
+import { getMinMatchScore, parseReleaseInfo, scoreCandidate } from './queryBuilder';
 
 export interface NewznabIndexerConfig {
   name: string;
@@ -72,7 +72,7 @@ export function parseNewznabXml(
     const sizeBytes = Number.parseInt(sizeStr, 10) || 0;
 
     const matchScore = scoreCandidate(title, mediaItem);
-    if (matchScore < 40) continue;
+    if (matchScore < getMinMatchScore(mediaItem)) continue;
 
     results.push({
       title,
@@ -85,6 +85,7 @@ export function parseNewznabXml(
       codec: info.codec,
       container: info.container,
       isCompilation: info.isCompilation,
+      isSplitScenes: info.isSplitScenes,
       matchScore,
       cacheHash: md5Hex(downloadUrl),
     });

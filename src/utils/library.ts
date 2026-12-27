@@ -2,12 +2,13 @@ import { RealDebridClient } from '../debrid/realdebrid';
 import { isDownloadReady, TorBoxClient, type TorBoxDownloadItem } from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
-import { buildSearchQueryWaves } from '../indexers/queryBuilder';
+import { buildSearchQueryWaves, MIN_SCENE_MATCH_SCORE } from '../indexers/queryBuilder';
 import { searchKnaben } from '../indexers/torrents';
 import { hasBlockedYouthTag, hasStrictAllowedTag, isAllowedMediaItem, isFemaleGender } from '../providers/filters';
 import {
   buildAddonId,
   mediaItemToMetaPreview,
+  MetadataService,
   normalizeSceneDedupKey,
 } from '../providers/metadata';
 import { StashDbClient } from '../providers/stashdb';
@@ -18,6 +19,7 @@ import type { MetaPreview } from '../types/stremio';
 import type { TasteProfile } from './profile';
 
 const LIBRARY_KEY = 'verified_library_v1';
+const CURRENT_MATCH_VERSION = 2;
 const STREAMS_CACHE_KEY = 'verified_streams_v1';
 const MAX_LIBRARY_SCENES = 1500;
 const MAX_STREAM_CACHE_SCENES = 600;
@@ -44,6 +46,7 @@ export interface VerifiedSceneRecord {
   isFavoritePerformer?: boolean;
   streamSource: 'easynews' | 'torbox' | 'rd';
   verifiedAt: number;
+  matchVersion?: number;
 }
 
 export interface PendingCacheEntry {
@@ -202,6 +205,7 @@ export function toVerifiedRecord(
     isFavoritePerformer,
     streamSource,
     verifiedAt: Date.now(),
+    matchVersion: CURRENT_MATCH_VERSION,
   };
 }
 
@@ -1235,7 +1239,7 @@ export async function runBackgroundHarvest(
               timedOut = true;
               return [];
             });
-            const good = hits.filter((h) => h.matchScore >= 32);
+            const good = hits.filter((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation);
             if (good.length > 0) {
               return { entry, ok: true, timedOut: false, hits: good };
             }
@@ -1278,7 +1282,7 @@ export async function runBackgroundHarvest(
       debridTargets.map(async (entry) => {
         const hits = await searchKnaben(entry.queries[0], entry.item).catch(() => []);
         const validHashes = hits
-          .filter((h) => h.matchScore >= 32 && h.infoHash)
+          .filter((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation && h.infoHash)
           .map((h) => h.infoHash!.toLowerCase());
         return { entry, hits, validHashes };
       })
@@ -1458,5 +1462,140 @@ export async function runBackgroundHarvest(
     pendingCount: library.pendingCache.length,
     dailyCached: getDailyCacheCount(library, today),
     cursor,
+  };
+}
+
+export interface RevalidateResult {
+  checked: number;
+  kept: number;
+  evicted: number;
+  remainingLegacy: number;
+  totalVerified: number;
+}
+
+/**
+ * Re-verifies legacy KV scenes (matchVersion !== 2) under strict matching rules.
+ * Keeps valid scenes (stamping matchVersion = 2) and evicts confirmed false positives.
+ */
+export async function revalidateLegacyScenes(
+  config: ResolvedConfig,
+  kv: KVNamespace | undefined,
+  maxChecks = 8
+): Promise<RevalidateResult> {
+  const library = await loadVerifiedLibrary(kv);
+  const legacy = library.scenes.filter((s) => s.matchVersion !== CURRENT_MATCH_VERSION);
+  if (!kv || legacy.length === 0) {
+    return {
+      checked: 0,
+      kept: 0,
+      evicted: 0,
+      remainingLegacy: legacy.length,
+      totalVerified: library.scenes.length,
+    };
+  }
+
+  const useEasynews = Boolean(
+    config.enableEasynews && config.easynewsUsername && config.easynewsPassword
+  );
+  const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+  const useTorbox = Boolean(config.enableTorrents && torbox.isConfigured);
+  const metadata = new MetadataService(config);
+
+  const batch = legacy.slice(0, maxChecks);
+  const now = Date.now();
+  const keptIds = new Map<string, 'easynews' | 'torbox'>();
+  const evictedIds = new Set<string>();
+
+  await Promise.all(
+    batch.map(async (rec) => {
+      const item = await metadata.getMediaItem(rec.id).catch(() => null);
+      if (!item) return; // Upstream fetch issue: leave untouched for retry
+      const { wave1, wave2 } = buildSearchQueryWaves(item);
+      const queries = [...wave1, ...wave2].slice(0, 3);
+      if (queries.length === 0) return;
+
+      let timedOut = false;
+      if (useEasynews) {
+        for (const q of queries.slice(0, 2)) {
+          const t0 = Date.now();
+          const hits = await searchEasynews({
+            username: config.easynewsUsername,
+            password: config.easynewsPassword,
+            query: q,
+            mediaItem: item,
+            timeoutMs: 4000,
+          }).catch(() => {
+            timedOut = true;
+            return [];
+          });
+          if (hits.some((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation)) {
+            keptIds.set(rec.id, 'easynews');
+            return;
+          }
+          if (Date.now() - t0 >= 3850) {
+            timedOut = true;
+            break;
+          }
+        }
+      }
+
+      if (useTorbox) {
+        const knabenHits = await searchKnaben(queries[0], item, 4000).catch(() => {
+          timedOut = true;
+          return [];
+        });
+        const validHashes = knabenHits
+          .filter((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation && h.infoHash)
+          .map((h) => h.infoHash!.toLowerCase());
+        if (validHashes.length > 0) {
+          const cached = await torbox.checkTorrentCached(validHashes).catch(() => {
+            timedOut = true;
+            return new Set<string>();
+          });
+          if (validHashes.some((h) => cached.has(h))) {
+            keptIds.set(rec.id, 'torbox');
+            return;
+          }
+        }
+      }
+
+      if (!timedOut) {
+        evictedIds.add(rec.id);
+      }
+    })
+  );
+
+  let kept = 0;
+  let evicted = 0;
+  const nextScenes: VerifiedSceneRecord[] = [];
+  for (const s of library.scenes) {
+    if (keptIds.has(s.id)) {
+      kept++;
+      nextScenes.push({
+        ...s,
+        streamSource: keptIds.get(s.id)!,
+        matchVersion: CURRENT_MATCH_VERSION,
+        verifiedAt: now,
+      });
+    } else if (evictedIds.has(s.id)) {
+      evicted++;
+      library.rejectedIds[s.id] = now;
+    } else {
+      nextScenes.push(s);
+    }
+  }
+
+  library.scenes = nextScenes;
+  if (kept > 0 || evicted > 0) {
+    await saveVerifiedLibrary(kv, library);
+  }
+
+  const remainingLegacy = library.scenes.filter((s) => s.matchVersion !== CURRENT_MATCH_VERSION).length;
+  return {
+    checked: batch.length,
+    kept,
+    evicted,
+    remainingLegacy,
+    totalVerified: library.scenes.length,
   };
 }

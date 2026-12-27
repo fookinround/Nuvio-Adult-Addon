@@ -1,6 +1,6 @@
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import { md5Hex } from '../utils/crypto';
-import { parseReleaseInfo, scoreCandidate } from './queryBuilder';
+import { getMinMatchScore, parseReleaseInfo, scoreCandidate } from './queryBuilder';
 
 interface ProwlarrSearchItem {
   title?: string;
@@ -64,7 +64,7 @@ export async function searchProwlarr(opts: {
       if (info.isJunk) continue;
 
       const matchScore = scoreCandidate(title, opts.mediaItem);
-      if (matchScore < 20) continue;
+      if (matchScore < getMinMatchScore(opts.mediaItem)) continue;
 
       if (protocol === 'usenet') {
         if (!item.downloadUrl) continue;
@@ -77,6 +77,7 @@ export async function searchProwlarr(opts: {
           pubDate: item.publishDate,
           resolution: info.resolution,
           codec: info.codec,
+          isSplitScenes: info.isSplitScenes,
           matchScore,
           cacheHash: md5Hex(item.downloadUrl),
         });
@@ -98,6 +99,7 @@ export async function searchProwlarr(opts: {
           seeders: item.seeders,
           resolution: info.resolution,
           codec: info.codec,
+          isSplitScenes: info.isSplitScenes,
           matchScore,
           cacheHash: infoHash,
         });

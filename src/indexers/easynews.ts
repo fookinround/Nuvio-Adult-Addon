@@ -1,5 +1,5 @@
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
-import { parseReleaseInfo, scoreCandidate } from './queryBuilder';
+import { getMinMatchScore, parseReleaseInfo, scoreCandidate } from './queryBuilder';
 
 interface EasynewsItemRaw {
   '0'?: string; // hash
@@ -145,8 +145,10 @@ export async function searchEasynews(opts: {
       const info = parseReleaseInfo(`${filename}${ext}`);
       if (info.isJunk) continue;
 
-      const matchScore = scoreCandidate(filename, opts.mediaItem);
-      if (matchScore < 32) continue;
+      const matchScore = scoreCandidate(filename, opts.mediaItem, {
+        requireAdultContext: opts.mediaItem.kind === 'movie',
+      });
+      if (matchScore < getMinMatchScore(opts.mediaItem)) continue;
 
       const sizeBytes = typeof item.rawSize === 'number' ? item.rawSize : 0;
       const resolution = resolutionFromEasynews(item.fullres, filename);
@@ -168,6 +170,7 @@ export async function searchEasynews(opts: {
         codec: info.codec,
         container,
         isCompilation: info.isCompilation,
+        isSplitScenes: info.isSplitScenes,
         matchScore,
         cached: true, // Easynews streams directly over HTTPS without pre-downloading
         cacheHash: hash,
