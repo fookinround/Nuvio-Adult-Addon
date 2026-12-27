@@ -2,7 +2,9 @@ import { TorBoxClient } from '../debrid/torbox';
 import { EASYNEWS_PINNED_FARM } from '../indexers/easynews';
 import { fetchLatestNewznabFeed, getConfiguredNewznabIndexers } from '../indexers/newznab';
 import { parseReleaseInfo } from '../indexers/queryBuilder';
+import { searchKnaben, searchSolidtorrents, searchTorrentsCsv } from '../indexers/torrents';
 import type { ResolvedConfig } from '../types/config';
+import type { NormalizedMediaItem } from '../types/metadata';
 import { loadVerifiedLibrary } from '../utils/library';
 import { loadVerifiedMovies } from '../utils/moviesLibrary';
 import { loadPlayableIndex } from '../utils/playableIndex';
@@ -51,7 +53,7 @@ function normalizeArticle(str: string): string {
 }
 
 /**
- * Generates up to 2 forgiving query variants for human free-text Newznab searches.
+ * Generates up to 2 forgiving query variants for human free-text searches.
  */
 export function expandDashboardSearchQueries(rawQuery: string): string[] {
   const clean = normalizeSearchText(normalizeArticle(rawQuery));
@@ -108,7 +110,10 @@ function computeHumanRelevance(title: string, rawQuery: string): number {
       (normQt.length >= 1 && /^\d+$/.test(normQt) && titleWordSet.has(`0${normQt}`))
     ) {
       hits += 1;
-    } else if (qt.length >= 3 && titleWords.some((tw) => tw.startsWith(qt) || qt.startsWith(tw) && tw.length >= 3)) {
+    } else if (
+      qt.length >= 3 &&
+      titleWords.some((tw) => tw.startsWith(qt) || (qt.startsWith(tw) && tw.length >= 3))
+    ) {
       hits += 0.8;
     } else if (qt.length >= 4 && compactTitle.includes(qt)) {
       hits += 0.7;
@@ -168,9 +173,10 @@ export async function buildDashboardData(config: ResolvedConfig, kv?: KVNamespac
 }
 
 /**
- * Forgiving, human-friendly interactive Usenet NZB search for the Control Center PWA.
+ * Forgiving, human-friendly interactive Usenet + Torrent search for the Control Center PWA.
  * Uses raw Newznab feeds (never the strict automated movie matcher) so partial queries
- * like "MILF Jugs", "MatureNL Nina", or "M.I.L.F. Jugs 8" return all matching volumes & scenes.
+ * like "MILF Jugs", "MatureNL Nina", or "M.I.L.F. Jugs 8" return all matching volumes & scenes,
+ * plus public torrent results (Knaben, Torrents-CSV, SolidTorrents) as reliable backups.
  */
 export async function searchNewznabForDashboard(
   config: ResolvedConfig,
@@ -179,25 +185,36 @@ export async function searchNewznabForDashboard(
   const rawQuery = query.trim();
   if (rawQuery.length < 2) return [];
   const indexers = getConfiguredNewznabIndexers(config);
-  if (indexers.length === 0) return [];
-
   const variants = expandDashboardSearchQueries(rawQuery);
+  const primaryQuery = variants[0] || rawQuery;
   const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
 
-  const [cloudItems, feedBatches] = await Promise.all([
+  const syntheticForTorrents: NormalizedMediaItem = {
+    id: 'dash-torrent',
+    source: 'nzb',
+    kind: 'movie',
+    title: primaryQuery,
+    performers: [],
+    tags: [],
+  };
+
+  const [cloudItems, nzbBatches, knabenHits, csvHits, solidHits] = await Promise.all([
     torbox.isConfigured ? torbox.getMyCloudItems().catch(() => []) : Promise.resolve([]),
+    // Send 1 primary query per Newznab indexer to avoid tripping per-minute 429 burst caps
     Promise.all(
-      variants.flatMap((v) =>
-        indexers.map((idx) =>
-          fetchLatestNewznabFeed(idx, {
-            query: v,
-            categories: idx.categories || '6000',
-            limit: 40,
-            timeoutMs: 6000,
-          }).catch(() => [])
-        )
+      indexers.map((idx) =>
+        fetchLatestNewznabFeed(idx, {
+          query: primaryQuery,
+          categories: idx.categories || '6000',
+          limit: 40,
+          timeoutMs: 6000,
+          bypassCooldown: true,
+        }).catch(() => [])
       )
     ),
+    searchKnaben(primaryQuery, syntheticForTorrents, 4500).catch(() => []),
+    searchTorrentsCsv(primaryQuery, syntheticForTorrents, 4500).catch(() => []),
+    searchSolidtorrents(primaryQuery, syntheticForTorrents, 4500).catch(() => []),
   ]);
 
   const cloudKeys = new Set(
@@ -208,32 +225,45 @@ export async function searchNewznabForDashboard(
 
   const deduped = new Map<string, DashboardSearchResult>();
 
-  for (const item of feedBatches.flat()) {
+  const considerItem = (item: {
+    protocol: 'usenet' | 'torrent';
+    indexer: string;
+    title: string;
+    downloadUrl?: string;
+    magnetUrl?: string;
+    sizeBytes: number;
+    pubDate?: string;
+  }) => {
     const title = item.title?.trim();
-    if (!title || !item.downloadUrl) continue;
-    if (item.sizeBytes > 0 && item.sizeBytes < MIN_RESULT_BYTES) continue;
+    if (!title) return;
+    if (item.protocol === 'usenet' && !item.downloadUrl) return;
+    if (item.protocol === 'torrent' && !item.magnetUrl) return;
+    if (item.sizeBytes > 0 && item.sizeBytes < MIN_RESULT_BYTES) return;
 
     const info = parseReleaseInfo(title);
-    if (info.isJunk) continue;
+    if (info.isJunk) return;
 
     const matchScore = computeHumanRelevance(title, rawQuery);
-    if (matchScore < 40) continue;
+    if (matchScore < 40) return;
 
     const compact = normalizeSearchText(title).toLowerCase().replace(/\s+/g, '');
     const inCloud =
       compact.length >= 10 &&
       (cloudKeys.has(compact) ||
-        Array.from(cloudKeys).some((ck) => ck.includes(compact.slice(0, 28)) || compact.includes(ck.slice(0, 28))));
+        Array.from(cloudKeys).some(
+          (ck) => ck.includes(compact.slice(0, 28)) || compact.includes(ck.slice(0, 28))
+        ));
 
     const isScene = SCENE_DATE_REGEX.test(title);
     const isMovie = !isScene && (item.sizeBytes === 0 || item.sizeBytes >= 0.8 * 1024 ** 3);
-    const dedupeKey = `${compact.slice(0, 48)}|${Math.round(item.sizeBytes / (50 * 1024 * 1024))}`;
+    const dedupeKey = `${item.protocol}|${compact.slice(0, 48)}|${Math.round(item.sizeBytes / (50 * 1024 * 1024))}`;
 
     const candidate: DashboardSearchResult = {
-      protocol: 'usenet',
+      protocol: item.protocol,
       indexer: item.indexer,
       title,
       downloadUrl: item.downloadUrl,
+      magnetUrl: item.magnetUrl,
       sizeBytes: item.sizeBytes,
       sizeGb: Number(((item.sizeBytes || 0) / 1024 ** 3).toFixed(2)),
       resolution: info.resolution,
@@ -249,6 +279,28 @@ export async function searchNewznabForDashboard(
     if (!prev || candidate.matchScore > prev.matchScore) {
       deduped.set(dedupeKey, candidate);
     }
+  };
+
+  for (const item of nzbBatches.flat()) {
+    considerItem({
+      protocol: 'usenet',
+      indexer: item.indexer,
+      title: item.title,
+      downloadUrl: item.downloadUrl,
+      sizeBytes: item.sizeBytes,
+      pubDate: item.pubDate,
+    });
+  }
+
+  for (const t of [...knabenHits, ...csvHits, ...solidHits]) {
+    considerItem({
+      protocol: 'torrent',
+      indexer: t.indexer,
+      title: t.title,
+      magnetUrl: t.magnetUrl,
+      sizeBytes: t.sizeBytes,
+      pubDate: t.pubDate,
+    });
   }
 
   const resRank: Record<DashboardSearchResult['resolution'], number> = {
@@ -448,11 +500,24 @@ export function renderDashboardPage(config: ResolvedConfig, prefix: string): str
       if (q.length < 2) return;
       lastQuery = q;
       const box = document.getElementById('searchResults');
-      box.innerHTML = '<div class="item-sub">Searching NZBFinder + NinjaCentral (all volumes &amp; scenes)...</div>';
+      box.innerHTML = '<div class="item-sub">Searching Usenet &amp; public torrents...</div>';
       const res = await fetch(API + '/api/search?q=' + encodeURIComponent(q));
       const d = await res.json();
       lastResults = d.results || [];
+      if (d.indexerStatus) {
+        const stText = Object.entries(d.indexerStatus).map(([k, v]) => k + ': ' + v).join(' · ');
+        console.log('Indexer status:', stText);
+      }
       renderSearchResults();
+      if (d.indexerStatus) {
+        const warn = Object.entries(d.indexerStatus)
+          .filter(([, v]) => String(v).startsWith('http_') || String(v).startsWith('xml_err_'))
+          .map(([k, v]) => k + ' (' + v + ')')
+          .join(', ');
+        if (warn) {
+          box.insertAdjacentHTML('afterbegin', '<div class="item-sub" style="color:#f59e0b;margin-bottom:.35rem">Note: ' + esc(warn) + ' — showing available torrent/Usenet hits.</div>');
+        }
+      }
     }
 
     async function addWantFromSearch() {

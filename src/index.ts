@@ -14,6 +14,7 @@ import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
 import { handleStream, prefetchStreamsForScene } from './handlers/stream';
 import { EASYNEWS_PINNED_FARM } from './indexers/easynews';
+import { getConfiguredNewznabIndexers, getNewznabIndexerStatus } from './indexers/newznab';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
 import type { MetaPreview } from './types/stremio';
@@ -543,7 +544,10 @@ app.get('/:config/api/search', async (c) => {
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const q = c.req.query('q') || '';
   const results = await searchNewznabForDashboard(auth.config, q);
-  return c.json({ ok: true, results });
+  const indexerStatus = Object.fromEntries(
+    getConfiguredNewznabIndexers(auth.config).map((idx) => [idx.name, getNewznabIndexerStatus(idx.baseUrl)])
+  );
+  return c.json({ ok: true, results, indexerStatus });
 });
 
 app.post('/:config/api/precache', async (c) => {

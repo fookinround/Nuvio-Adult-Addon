@@ -46,10 +46,24 @@ const xmlParser = new XMLParser({
 
 const COOLDOWN_TTL_MS = 10 * 60 * 1000;
 const NEWZNAB_COOLDOWNS = new Map<string, number>();
+const NEWZNAB_STATUS = new Map<string, { status: string; updatedAt: number }>();
 const COOLDOWN_ERROR_CODES = new Set(['100', '101', '102', '429']);
 
 export function resetNewznabCooldownsForTest(): void {
   NEWZNAB_COOLDOWNS.clear();
+  NEWZNAB_STATUS.clear();
+}
+
+export function getNewznabIndexerStatus(baseUrl: string): string {
+  const key = baseUrl.toLowerCase();
+  if (isIndexerInCooldown(baseUrl)) {
+    return NEWZNAB_STATUS.get(key)?.status || 'cooldown';
+  }
+  return NEWZNAB_STATUS.get(key)?.status || 'unknown';
+}
+
+function recordIndexerStatus(baseUrl: string, status: string): void {
+  NEWZNAB_STATUS.set(baseUrl.toLowerCase(), { status, updatedAt: Date.now() });
 }
 
 function isIndexerInCooldown(baseUrl: string): boolean {
@@ -63,14 +77,19 @@ function isIndexerInCooldown(baseUrl: string): boolean {
   return true;
 }
 
-function markIndexerCooldown(baseUrl: string): void {
+function markIndexerCooldown(baseUrl: string, reason = 'cooldown'): void {
   NEWZNAB_COOLDOWNS.set(baseUrl.toLowerCase(), Date.now() + COOLDOWN_TTL_MS);
+  recordIndexerStatus(baseUrl, reason);
+}
+
+function detectNewznabErrorCode(xml: string): string | null {
+  const errMatch = xml.match(/<error\b[^>]*\bcode=["']?(\d+)["']?/i);
+  return errMatch ? errMatch[1] : null;
 }
 
 function detectNewznabCooldownError(xml: string): boolean {
-  const errMatch = xml.match(/<error\b[^>]*\bcode=["']?(\d+)["']?/i);
-  if (!errMatch) return false;
-  return COOLDOWN_ERROR_CODES.has(errMatch[1]);
+  const code = detectNewznabErrorCode(xml);
+  return Boolean(code && COOLDOWN_ERROR_CODES.has(code));
 }
 
 /**
@@ -218,10 +237,17 @@ export function parseRawNewznabFeedXml(xml: string, indexerName: string): RawNew
 
 export async function fetchLatestNewznabFeed(
   indexer: NewznabIndexerConfig,
-  opts: { query?: string; categories?: string; limit?: number; offset?: number; timeoutMs?: number } = {}
+  opts: {
+    query?: string;
+    categories?: string;
+    limit?: number;
+    offset?: number;
+    timeoutMs?: number;
+    bypassCooldown?: boolean;
+  } = {}
 ): Promise<RawNewznabFeedItem[]> {
   if (!indexer.baseUrl || !indexer.apiKey) return [];
-  if (isIndexerInCooldown(indexer.baseUrl)) return [];
+  if (!opts.bypassCooldown && isIndexerInCooldown(indexer.baseUrl)) return [];
 
   const url = new URL(indexer.baseUrl);
   url.searchParams.set('t', 'search');
@@ -245,17 +271,28 @@ export async function fetchLatestNewznabFeed(
       signal: controller.signal,
     });
     if (res.status === 401 || res.status === 403 || res.status === 429) {
-      markIndexerCooldown(indexer.baseUrl);
+      markIndexerCooldown(indexer.baseUrl, `http_${res.status}`);
       return [];
     }
-    if (!res.ok) return [];
+    if (!res.ok) {
+      recordIndexerStatus(indexer.baseUrl, `http_${res.status}`);
+      return [];
+    }
     const xml = await res.text();
-    if (detectNewznabCooldownError(xml)) {
-      markIndexerCooldown(indexer.baseUrl);
+    const errCode = detectNewznabErrorCode(xml);
+    if (errCode) {
+      if (COOLDOWN_ERROR_CODES.has(errCode)) {
+        markIndexerCooldown(indexer.baseUrl, `xml_err_${errCode}`);
+      } else {
+        recordIndexerStatus(indexer.baseUrl, `xml_err_${errCode}`);
+      }
       return [];
     }
-    return parseRawNewznabFeedXml(xml, indexer.name);
-  } catch {
+    const parsed = parseRawNewznabFeedXml(xml, indexer.name);
+    recordIndexerStatus(indexer.baseUrl, `ok_${parsed.length}`);
+    return parsed;
+  } catch (err) {
+    recordIndexerStatus(indexer.baseUrl, err instanceof Error ? err.name : 'fetch_error');
     return [];
   } finally {
     clearTimeout(timer);
