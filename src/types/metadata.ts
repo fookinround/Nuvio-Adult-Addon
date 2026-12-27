@@ -64,5 +64,7 @@ export interface IndexerResult {
   cached?: boolean;
   cacheHash?: string;
   torboxId?: number;
+  fileId?: number;
   fromMyCloud?: boolean;
+  moovFastStart?: boolean;
 }

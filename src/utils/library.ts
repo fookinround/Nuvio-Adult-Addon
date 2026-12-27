@@ -35,9 +35,16 @@ import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
+import { indexerResultToPlayableEntry, upsertIndexedStreams } from './playableIndex';
 import type { TasteProfile } from './profile';
 
 const LIBRARY_KEY = 'verified_library_v1';
+const LIBRARY_ISOLATE_TTL_MS = 45_000;
+let libraryIsolateCache: { kv: KVNamespace; data: VerifiedLibrary; loadedAt: number } | null = null;
+
+export function resetLibraryCacheForTest(): void {
+  libraryIsolateCache = null;
+}
 const CURRENT_MATCH_VERSION = 2;
 const STREAMS_CACHE_KEY = 'verified_streams_v1';
 const MAX_LIBRARY_SCENES = 1500;
@@ -115,11 +122,19 @@ export function emptyVerifiedLibrary(): VerifiedLibrary {
 
 export async function loadVerifiedLibrary(kv?: KVNamespace): Promise<VerifiedLibrary> {
   if (!kv) return emptyVerifiedLibrary();
+  const now = Date.now();
+  if (
+    libraryIsolateCache &&
+    libraryIsolateCache.kv === kv &&
+    now - libraryIsolateCache.loadedAt < LIBRARY_ISOLATE_TTL_MS
+  ) {
+    return libraryIsolateCache.data;
+  }
   try {
     const raw = await kv.get(LIBRARY_KEY, 'json');
     if (!raw || typeof raw !== 'object') return emptyVerifiedLibrary();
     const obj = raw as Partial<VerifiedLibrary>;
-    return {
+    const data: VerifiedLibrary = {
       scenes: Array.isArray(obj.scenes) ? obj.scenes : [],
       rejectedIds:
         obj.rejectedIds && typeof obj.rejectedIds === 'object' ? obj.rejectedIds : {},
@@ -153,6 +168,8 @@ export async function loadVerifiedLibrary(kv?: KVNamespace): Promise<VerifiedLib
         : { page: 1, sort: 'POPULARITY', favorites: 'ALL', performerIndex: 0, mode: 'PERFORMER_DEEP' },
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
+    libraryIsolateCache = { kv, data, loadedAt: now };
+    return data;
   } catch {
     return emptyVerifiedLibrary();
   }
@@ -951,19 +968,23 @@ export async function savePrewarmedStreamsBatch(
   }
 }
 
-async function preWarmStreamCache(sceneId: string, results: IndexerResult[]): Promise<void> {
+async function preWarmStreamCache(
+  sceneId: string,
+  results: IndexerResult[],
+  kv?: KVNamespace
+): Promise<void> {
   if (results.length === 0) return;
   try {
-    const cache =
-      typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default ?? null : null;
-    if (!cache) return;
-    const key = `https://cache.nuvio-adult-addon.local/${encodeURIComponent(`v9:search:${sceneId}`)}`;
-    await cache.put(
-      new Request(key),
-      new Response(JSON.stringify(results), {
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=21600' },
-      })
-    );
+    if (kv) {
+      const entries = results
+        .filter((r) => r.cached || r.protocol === 'easynews')
+        .sort((a, b) => b.matchScore - a.matchScore)
+        .slice(0, 3)
+        .map((r) => indexerResultToPlayableEntry(r));
+      if (entries.length > 0) {
+        await upsertIndexedStreams(kv, [{ mediaId: sceneId, streams: entries }]);
+      }
+    }
   } catch {
     // Non-fatal
   }
@@ -1395,7 +1416,7 @@ export async function runBackgroundHarvest(
           newlyVerified.push(toVerifiedRecord(entry.item, 'easynews', entry.popScore, entry.isFavPerf));
           added++;
           streamCacheUpdates.push({ sceneId: entry.addonId, results: hits });
-          await preWarmStreamCache(entry.addonId, hits);
+          await preWarmStreamCache(entry.addonId, hits, kv);
         } else if (!timedOut) {
           confirmedEasynewsMisses.push(entry);
         }

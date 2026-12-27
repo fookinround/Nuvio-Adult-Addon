@@ -320,8 +320,23 @@ export function hasMatchingTorboxMovieDownload(
   return false;
 }
 
+const MOVIES_ISOLATE_TTL_MS = 45_000;
+let moviesIsolateCache: { kv: KVNamespace; data: VerifiedMoviesLibrary; loadedAt: number } | null = null;
+
+export function resetMoviesCacheForTest(): void {
+  moviesIsolateCache = null;
+}
+
 export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMoviesLibrary> {
   if (!kv) return emptyVerifiedMoviesLibrary();
+  const now = Date.now();
+  if (
+    moviesIsolateCache &&
+    moviesIsolateCache.kv === kv &&
+    now - moviesIsolateCache.loadedAt < MOVIES_ISOLATE_TTL_MS
+  ) {
+    return moviesIsolateCache.data;
+  }
   try {
     const raw = (await kv.get(MOVIES_LIBRARY_KEY, 'json')) as Partial<VerifiedMoviesLibrary> | null;
     if (!raw || typeof raw !== 'object') return emptyVerifiedMoviesLibrary();
@@ -333,7 +348,7 @@ export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMovi
             preview: normalizeStoredMoviePreview(m.preview),
           }))
       : [];
-    return {
+    const data: VerifiedMoviesLibrary = {
       movies: dedupeMovieRecords(movies),
       rejectedIds: raw.rejectedIds && typeof raw.rejectedIds === 'object' ? raw.rejectedIds : {},
       pendingCache: Array.isArray(raw.pendingCache) ? raw.pendingCache : [],
@@ -346,6 +361,8 @@ export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMovi
       sourcePages: raw.sourcePages && typeof raw.sourcePages === 'object' ? raw.sourcePages : {},
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
     };
+    moviesIsolateCache = { kv, data, loadedAt: now };
+    return data;
   } catch {
     return emptyVerifiedMoviesLibrary();
   }
@@ -357,9 +374,11 @@ export async function saveVerifiedMovies(
 ): Promise<void> {
   if (!kv) return;
   try {
+    const now = Date.now();
     lib.movies = dedupeMovieRecords(lib.movies).slice(0, MAX_VERIFIED_MOVIES);
-    lib.updatedAt = Date.now();
+    lib.updatedAt = now;
     await kv.put(MOVIES_LIBRARY_KEY, JSON.stringify(lib));
+    moviesIsolateCache = { kv, data: lib, loadedAt: now };
   } catch {
     // Non-fatal
   }

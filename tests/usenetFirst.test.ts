@@ -421,7 +421,8 @@ describe('My TorBox Cloud catalog/meta/stream & Full Movie Cache & Play NZB', ()
 
     const streams = await handleStream(cfg, 'tb:usenet:501', 'https://addon.example', 'tok');
     expect(streams.streams).toHaveLength(1);
-    expect(streams.streams[0].name).toContain('TorBox Cloud');
+    expect(streams.streams[0].name).toContain('▶️ Instant Play');
+    expect(streams.streams[0].description).toContain('My Cloud');
     expect(streams.streams[0].url).toContain('/tok/resolve/usenet/');
   });
 

@@ -66,9 +66,22 @@ export interface EntityWeight {
   count: number;
 }
 
+export interface WantlistEntry {
+  id: string;
+  kind: 'scene' | 'movie';
+  title: string;
+  date?: string;
+  studioName?: string;
+  performerNames?: string[];
+  addedAt: number;
+}
+
 export interface TasteProfile {
   recentWatched: WatchedSceneEntry[];
   watchedIds: string[];
+  myList?: MetaPreview[];
+  hiddenIds?: string[];
+  wantlist?: WantlistEntry[];
   tagWeights: Record<string, number>;
   studioWeights: Record<string, EntityWeight>;
   performerWeights: Record<string, EntityWeight>;
@@ -76,10 +89,24 @@ export interface TasteProfile {
   updatedAt: number;
 }
 
+const MAX_MY_LIST = 200;
+const MAX_HIDDEN_IDS = 500;
+const MAX_WANTLIST = 100;
+const WANTLIST_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const PROFILE_ISOLATE_TTL_MS = 30_000;
+let profileIsolateCache: { kv: KVNamespace; data: TasteProfile; loadedAt: number } | null = null;
+
+export function resetProfileCacheForTest(): void {
+  profileIsolateCache = null;
+}
+
 export function emptyTasteProfile(): TasteProfile {
   return {
     recentWatched: [],
     watchedIds: [],
+    myList: [],
+    hiddenIds: [],
+    wantlist: [],
     tagWeights: {},
     studioWeights: {},
     performerWeights: {},
@@ -113,15 +140,32 @@ export function buildStashFilename(item: NormalizedMediaItem, ext = '.mp4'): str
   return `${parts.join(' - ')}${cleanExt}`;
 }
 
-export async function loadTasteProfile(kv?: KVNamespace): Promise<TasteProfile> {
+export async function loadTasteProfile(
+  kv?: KVNamespace,
+  opts: { bypassCache?: boolean } = {}
+): Promise<TasteProfile> {
   if (!kv) return emptyTasteProfile();
+  const now = Date.now();
+  if (
+    !opts.bypassCache &&
+    profileIsolateCache &&
+    profileIsolateCache.kv === kv &&
+    now - profileIsolateCache.loadedAt < PROFILE_ISOLATE_TTL_MS
+  ) {
+    return profileIsolateCache.data;
+  }
   try {
     const raw = await kv.get(PROFILE_KEY, 'json');
     if (!raw || typeof raw !== 'object') return emptyTasteProfile();
     const obj = raw as Partial<TasteProfile>;
-    return {
+    const data: TasteProfile = {
       recentWatched: Array.isArray(obj.recentWatched) ? obj.recentWatched : [],
       watchedIds: Array.isArray(obj.watchedIds) ? obj.watchedIds : [],
+      myList: Array.isArray(obj.myList) ? obj.myList : [],
+      hiddenIds: Array.isArray(obj.hiddenIds) ? obj.hiddenIds : [],
+      wantlist: Array.isArray(obj.wantlist)
+        ? obj.wantlist.filter((w) => w && now - (w.addedAt || 0) <= WANTLIST_TTL_MS)
+        : [],
       tagWeights: obj.tagWeights && typeof obj.tagWeights === 'object' ? obj.tagWeights : {},
       studioWeights:
         obj.studioWeights && typeof obj.studioWeights === 'object' ? obj.studioWeights : {},
@@ -132,6 +176,8 @@ export async function loadTasteProfile(kv?: KVNamespace): Promise<TasteProfile> 
       backupQueue: Array.isArray(obj.backupQueue) ? obj.backupQueue : [],
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
+    profileIsolateCache = { kv, data, loadedAt: now };
+    return data;
   } catch {
     return emptyTasteProfile();
   }
@@ -143,8 +189,15 @@ export async function saveTasteProfile(
 ): Promise<void> {
   if (!kv) return;
   try {
-    profile.updatedAt = Date.now();
+    const now = Date.now();
+    profile.updatedAt = now;
+    profile.myList = (profile.myList || []).slice(0, MAX_MY_LIST);
+    profile.hiddenIds = Array.from(new Set(profile.hiddenIds || [])).slice(0, MAX_HIDDEN_IDS);
+    profile.wantlist = (profile.wantlist || [])
+      .filter((w) => w && now - (w.addedAt || 0) <= WANTLIST_TTL_MS)
+      .slice(0, MAX_WANTLIST);
     await kv.put(PROFILE_KEY, JSON.stringify(profile));
+    profileIsolateCache = { kv, data: profile, loadedAt: now };
   } catch {
     // Non-fatal: never block playback on KV write errors
   }
@@ -229,6 +282,9 @@ export function applyScenePlayToProfile(
   return {
     recentWatched,
     watchedIds,
+    myList: profile.myList || [],
+    hiddenIds: profile.hiddenIds || [],
+    wantlist: (profile.wantlist || []).filter((w) => w.id !== opts.sceneId),
     tagWeights,
     studioWeights,
     performerWeights,
@@ -293,3 +349,82 @@ export async function ackBackupQueueItems(
   await saveTasteProfile(kv, profile);
   return { remaining: profile.backupQueue.length };
 }
+
+export async function addToMyList(
+  kv: KVNamespace | undefined,
+  item: MetaPreview
+): Promise<MetaPreview[]> {
+  if (!kv || !item?.id) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  profile.myList = [item, ...(profile.myList || []).filter((m) => m.id !== item.id)].slice(
+    0,
+    MAX_MY_LIST
+  );
+  profile.hiddenIds = (profile.hiddenIds || []).filter((h) => h !== item.id);
+  await saveTasteProfile(kv, profile);
+  return profile.myList;
+}
+
+export async function removeFromMyList(
+  kv: KVNamespace | undefined,
+  id: string
+): Promise<MetaPreview[]> {
+  if (!kv || !id) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  profile.myList = (profile.myList || []).filter((m) => m.id !== id);
+  await saveTasteProfile(kv, profile);
+  return profile.myList;
+}
+
+export async function hideMediaId(
+  kv: KVNamespace | undefined,
+  id: string
+): Promise<string[]> {
+  if (!kv || !id) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  profile.hiddenIds = [id, ...(profile.hiddenIds || []).filter((h) => h !== id)].slice(
+    0,
+    MAX_HIDDEN_IDS
+  );
+  profile.myList = (profile.myList || []).filter((m) => m.id !== id);
+  await saveTasteProfile(kv, profile);
+  return profile.hiddenIds;
+}
+
+export async function unhideMediaId(
+  kv: KVNamespace | undefined,
+  id: string
+): Promise<string[]> {
+  if (!kv || !id) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  profile.hiddenIds = (profile.hiddenIds || []).filter((h) => h !== id);
+  await saveTasteProfile(kv, profile);
+  return profile.hiddenIds;
+}
+
+export async function addToWantlist(
+  kv: KVNamespace | undefined,
+  entry: Omit<WantlistEntry, 'addedAt'>
+): Promise<WantlistEntry[]> {
+  if (!kv || !entry?.id || !entry?.title) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  const now = Date.now();
+  profile.wantlist = [
+    { ...entry, addedAt: now },
+    ...(profile.wantlist || []).filter((w) => w.id !== entry.id),
+  ].slice(0, MAX_WANTLIST);
+  await saveTasteProfile(kv, profile);
+  return profile.wantlist;
+}
+
+export async function removeFromWantlist(
+  kv: KVNamespace | undefined,
+  id: string
+): Promise<WantlistEntry[]> {
+  if (!kv || !id) return [];
+  const profile = await loadTasteProfile(kv, { bypassCache: true });
+  profile.wantlist = (profile.wantlist || []).filter((w) => w.id !== id);
+  await saveTasteProfile(kv, profile);
+  return profile.wantlist;
+}
+

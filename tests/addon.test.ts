@@ -46,6 +46,9 @@ describe('Nuvio Adult Addon HTTP routes', () => {
     expect(manifest.behaviorHints.adult).toBe(true);
     expect(manifest.catalogs.map((c) => c.id)).toEqual([
       'stash-latest-scenes',
+      'tb-my-cloud',
+      'user-my-list',
+      'stash-because-you-watched',
       'stash-fav-performers',
       'stash-performer-spotlight',
       'stash-endless-shuffle',
@@ -56,7 +59,6 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'tpdb-movies-latest',
       'tpdb-movies-tags',
       'stash-fav-studios',
-      'tb-my-cloud',
       'stash-recent-watched',
       'tpdb-movies-discover',
       'tpdb-scenes',
@@ -282,7 +284,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       streams: Array<{ name: string; description: string; url: string }>;
     };
     expect(streamBody.streams).toHaveLength(1);
-    expect(streamBody.streams[0].name).toContain('⚡ TorBox Usenet');
+    expect(streamBody.streams[0].name).toContain('▶️ Instant Play');
     expect(streamBody.streams[0].name).toContain('2160p');
     expect(streamBody.streams[0].description).toContain('NZBFinder');
 
@@ -388,7 +390,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       streams: Array<{ name: string; url: string }>;
     };
 
-    const rdStream = streamBody.streams.find((s) => s.name.includes('Real-Debrid'));
+    const rdStream = streamBody.streams.find((s) => s.url.includes('/resolve/rd/'));
     expect(rdStream).toBeDefined();
     expect(rdStream!.url).toContain('/resolve/rd/');
 

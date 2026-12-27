@@ -151,34 +151,103 @@ export async function handleCatalog(
     return { metas: metas.slice(start, start + HUB_PAGE_SIZE) };
   }
 
+  if (isSceneType && catalogId === 'user-my-list') {
+    const profile = await loadTasteProfile(kv);
+    const hidden = new Set(profile.hiddenIds || []);
+    const start = extra.skip;
+    const metas = (profile.myList || [])
+      .filter((m) => !hidden.has(m.id))
+      .slice(start, start + HUB_PAGE_SIZE)
+      .map((item) => {
+        const isMovie = item.id.includes(':movie:');
+        return {
+          ...item,
+          type: isMovie ? ('movie' as const) : ('series' as const),
+          posterShape: isMovie ? ('poster' as const) : ('landscape' as const),
+        };
+      });
+    return { metas };
+  }
+
+  if (isSceneType && catalogId === 'stash-because-you-watched') {
+    const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
+    const library = filterLibraryToTorboxOrEasynews(rawLibrary);
+    const eligible = library.scenes.filter((s) => !hidden.has(s.id));
+    if (eligible.length === 0) return { metas: [] };
+
+    const anchor = profile.recentWatched[0];
+    const anchorRecord = anchor ? rawLibrary.scenes.find((s) => s.id === anchor.id) : undefined;
+    const anchorTags = new Set(
+      [...(anchorRecord?.tags || []), ...(anchor?.genres || [])].map((t) => t.toLowerCase().trim())
+    );
+    const anchorPerfs = new Set(anchorRecord?.performerIds || []);
+    const anchorStudio = anchorRecord?.studioId;
+    const watched = new Set(profile.watchedIds || []);
+
+    const scored = eligible
+      .filter((s) => !anchor || s.id !== anchor.id)
+      .map((s) => {
+        let score = 0;
+        if (s.streamSource === 'torbox') score += 10;
+        if (!watched.has(s.id)) score += 6;
+        if (anchorStudio && s.studioId === anchorStudio) score += 18;
+        for (const pid of s.performerIds || []) {
+          if (anchorPerfs.has(pid)) score += 25;
+        }
+        for (const t of s.tags || []) {
+          if (anchorTags.has(t.toLowerCase().trim())) score += 8;
+        }
+        score += (s.popularityScore || 0) * 0.05;
+        return { s, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const start = extra.skip;
+    return {
+      metas: asSeriesScenePreviews(scored.slice(start, start + HUB_PAGE_SIZE).map((x) => x.s.preview)),
+    };
+  }
+
   if (isSceneType && catalogId === 'stash-latest-scenes') {
-    const library = filterLibraryToTorboxOrEasynews(await loadVerifiedLibrary(kv));
+    const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
+    const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
       return {
-        metas: asSeriesScenePreviews(selectLatestReleasesFromLibrary(library, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectLatestReleasesFromLibrary(library, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
       };
     }
     return { metas: [] };
   }
 
   if (isSceneType && catalogId === 'stash-fav-scenes') {
-    const library = filterLibraryToTorboxOrEasynews(await loadVerifiedLibrary(kv));
+    const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
+    const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length === 0) return { metas: [] };
     if (extra.genre) {
       return {
-        metas: asSeriesScenePreviews(selectTagFromLibrary(library, extra.genre, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectTagFromLibrary(library, extra.genre, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
       };
     }
     return {
-      metas: asSeriesScenePreviews(selectLatestReleasesFromLibrary(library, page, HUB_PAGE_SIZE)),
+      metas: asSeriesScenePreviews(
+        selectLatestReleasesFromLibrary(library, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+      ),
     };
   }
 
   if (isSceneType && catalogId === 'stash-recommended') {
     const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
     const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
-      const exclude = getRecentWatchedIds30d(profile);
+      const exclude = new Set([...getRecentWatchedIds30d(profile), ...hidden]);
       const metas = selectRecommendedFromLibrary(library, profile, exclude, page, HUB_PAGE_SIZE);
       return { metas: asSeriesScenePreviews(metas) };
     }
@@ -187,10 +256,13 @@ export async function handleCatalog(
 
   if (isSceneType && catalogId === 'stash-endless-shuffle') {
     const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
     const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
       return {
-        metas: asSeriesScenePreviews(selectEndlessShuffleFromLibrary(library, profile, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectEndlessShuffleFromLibrary(library, profile, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
       };
     }
     return { metas: [] };
@@ -198,28 +270,39 @@ export async function handleCatalog(
 
   if (isSceneType && catalogId === 'stash-random-for-you') {
     const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
     const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
       return {
-        metas: asSeriesScenePreviews(selectRandomVerifiedForYou(library, profile, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectRandomVerifiedForYou(library, profile, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
       };
     }
     return { metas: [] };
   }
 
   if (isSceneType && catalogId === 'stash-niche-indie') {
-    const library = filterLibraryToTorboxOrEasynews(await loadVerifiedLibrary(kv));
+    const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
+    const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
-      return { metas: asSeriesScenePreviews(selectNicheIndieFromLibrary(library, page, HUB_PAGE_SIZE)) };
+      return {
+        metas: asSeriesScenePreviews(
+          selectNicheIndieFromLibrary(library, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
+      };
     }
     return { metas: [] };
   }
 
   if (isSceneType && catalogId === 'stash-performer-spotlight') {
-    const [rawLibrary, favPerformers] = await Promise.all([
+    const [profile, rawLibrary, favPerformers] = await Promise.all([
+      loadTasteProfile(kv),
       loadVerifiedLibrary(kv),
       metadata.listFavoritePerformers({ page: 1 }).catch(() => []),
     ]);
+    const hidden = new Set(profile.hiddenIds || []);
     const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
       const favIds = new Set(
@@ -227,7 +310,9 @@ export async function handleCatalog(
       );
       return {
         metas: asSeriesScenePreviews(
-          selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE, favIds)
+          selectPerformerSpotlightFromLibrary(library, page, HUB_PAGE_SIZE, favIds).filter(
+            (m) => !hidden.has(m.id)
+          )
         ),
       };
     }
@@ -236,10 +321,13 @@ export async function handleCatalog(
 
   if (isSceneType && catalogId === 'stash-hidden-gems') {
     const [profile, rawLibrary] = await Promise.all([loadTasteProfile(kv), loadVerifiedLibrary(kv)]);
+    const hidden = new Set(profile.hiddenIds || []);
     const library = filterLibraryToTorboxOrEasynews(rawLibrary);
     if (library.scenes.length > 0) {
       return {
-        metas: asSeriesScenePreviews(selectHiddenGemsFromLibrary(library, profile, page, HUB_PAGE_SIZE)),
+        metas: asSeriesScenePreviews(
+          selectHiddenGemsFromLibrary(library, profile, page, HUB_PAGE_SIZE).filter((m) => !hidden.has(m.id))
+        ),
       };
     }
     return { metas: [] };
@@ -247,16 +335,20 @@ export async function handleCatalog(
 
   if (isSceneType && catalogId === 'stash-recent-watched') {
     const profile = await loadTasteProfile(kv);
+    const hidden = new Set(profile.hiddenIds || []);
     const start = extra.skip;
     // Mixes both watched Scenes (series/landscape) and Full Movies (movie/poster)
-    const metas = profile.recentWatched.slice(start, start + HUB_PAGE_SIZE).map((item) => {
-      const isMovie = item.id.includes(':movie:');
-      return {
-        ...item,
-        type: isMovie ? ('movie' as const) : ('series' as const),
-        posterShape: isMovie ? ('poster' as const) : ('landscape' as const),
-      };
-    });
+    const metas = profile.recentWatched
+      .filter((item) => !hidden.has(item.id))
+      .slice(start, start + HUB_PAGE_SIZE)
+      .map((item) => {
+        const isMovie = item.id.includes(':movie:');
+        return {
+          ...item,
+          type: isMovie ? ('movie' as const) : ('series' as const),
+          posterShape: isMovie ? ('poster' as const) : ('landscape' as const),
+        };
+      });
     return { metas };
   }
 

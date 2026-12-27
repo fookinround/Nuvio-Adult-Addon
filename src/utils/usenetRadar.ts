@@ -42,6 +42,7 @@ import {
   loadVerifiedMovies,
   saveVerifiedMovies,
 } from './moviesLibrary';
+import { loadTasteProfile, removeFromWantlist } from './profile';
 
 const RADAR_QUERIES = [
   'Mature',
@@ -209,11 +210,12 @@ export async function runUsenetDiscoveryRadar(
   const queryUsed =
     opts.query !== undefined ? opts.query : RADAR_QUERIES[radarTick % RADAR_QUERIES.length];
 
-  const [sceneLib, moviesLib, usenetList, torrentList] = await Promise.all([
+  const [sceneLib, moviesLib, usenetList, torrentList, profile] = await Promise.all([
     loadVerifiedLibrary(kv),
     loadVerifiedMovies(kv),
     torbox.getUsenetList(true).catch(() => []),
     torbox.getTorrentList(true).catch(() => []),
+    loadTasteProfile(kv),
   ]);
 
   let pickedIndexer = indexerCandidates[0];
@@ -243,6 +245,55 @@ export async function runUsenetDiscoveryRadar(
   let activeDownloads =
     usenetList.filter((u) => !isDownloadReady(u) && !isDownloadFailed(u)).length +
     torrentList.filter((t) => !isDownloadReady(t) && !isDownloadFailed(t)).length;
+
+  // Priority Pass: check incoming uploads against user's Wantlist FIRST!
+  let wantlistMatched = 0;
+  let wantlistQueued = 0;
+  const wantlist = profile.wantlist || [];
+  if (wantlist.length > 0 && feedItems.length > 0 && activeDownloads < MAX_ACTIVE_TORBOX_SLOTS) {
+    for (const feed of feedItems) {
+      if (wantlistQueued >= maxQueues || activeDownloads >= MAX_ACTIVE_TORBOX_SLOTS) break;
+      const info = parseReleaseInfo(feed.title);
+      if (info.isJunk || info.isCompilation || hasBlockedYouthTag(feed.title)) continue;
+      const feedKey = feed.title.toLowerCase().trim();
+      if (activeOrReadyNames.has(feedKey)) continue;
+
+      const hit = wantlist.find((w) => {
+        const synthetic: NormalizedMediaItem = {
+          id: w.id,
+          source: w.id.startsWith('tpdb:') ? 'tpdb' : 'stash',
+          kind: w.kind,
+          title: w.title,
+          date: w.date,
+          site: w.studioName ? { id: '', source: 'stash', name: w.studioName } : undefined,
+          performers: (w.performerNames || []).map((name, i) => ({
+            id: String(i),
+            source: 'stash',
+            name,
+            gender: 'FEMALE',
+          })),
+          tags: [],
+        };
+        if (w.kind === 'movie' && feed.sizeBytes > 0 && feed.sizeBytes < MIN_FULL_MOVIE_BYTES) {
+          return false;
+        }
+        return scoreCandidate(feed.title, synthetic) >= getMinMatchScore(synthetic);
+      });
+
+      if (hit) {
+        wantlistMatched++;
+        try {
+          await torbox.createUsenetDownload(feed.downloadUrl, feed.title);
+          activeOrReadyNames.add(feedKey);
+          activeDownloads++;
+          wantlistQueued++;
+          await removeFromWantlist(kv, hit.id);
+        } catch (err) {
+          if (err instanceof TorBoxUsenetError && err.isPlanOrQuotaError) break;
+        }
+      }
+    }
+  }
 
   const sceneDiscoveryBudget = Math.max(1, Math.floor(DEFAULT_DAILY_AUTOCACHE_LIMIT * 0.3));
   if (moviesLib.dailyCacheDate !== today) {
@@ -452,8 +503,8 @@ export async function runUsenetDiscoveryRadar(
 
   return {
     scanned: feedItems.length,
-    matched,
-    queued,
+    matched: matched + wantlistMatched,
+    queued: queued + wantlistQueued,
     skippedYouthOrJunk,
     indexerUsed: pickedIndexer.name,
     queryUsed,

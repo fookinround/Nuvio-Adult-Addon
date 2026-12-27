@@ -23,6 +23,7 @@ export interface TorBoxDownloadItem {
 
 export interface TorBoxCloudItem {
   id: number;
+  fileId?: number;
   protocol: 'usenet' | 'torrent';
   name: string;
   sizeBytes: number;
@@ -124,6 +125,11 @@ export class TorBoxUsenetError extends Error {
 
 const TB_CLOUD_CACHE_PREFIX = 'https://cache.nuvio-adult.internal/v1-tb-cloud/';
 const TB_CLOUD_CACHE_TTL_SECONDS = 30;
+let tbCloudIsolateCache: { key: string; items: TorBoxCloudItem[]; expiresAt: number } | null = null;
+
+export function resetTorboxCloudCacheForTest(): void {
+  tbCloudIsolateCache = null;
+}
 
 function getEdgeCache(): Cache | null {
   try {
@@ -268,14 +274,31 @@ export class TorBoxClient {
    */
   async getMyCloudItems(opts: { bypassCache?: boolean } = {}): Promise<TorBoxCloudItem[]> {
     if (!this.isConfigured) return [];
+    const hashKey = md5Hex(this.apiKey);
+    const cacheKey = `${TB_CLOUD_CACHE_PREFIX}${hashKey}`;
+    const now = Date.now();
+    if (
+      !opts.bypassCache &&
+      tbCloudIsolateCache &&
+      tbCloudIsolateCache.key === hashKey &&
+      now < tbCloudIsolateCache.expiresAt
+    ) {
+      return tbCloudIsolateCache.items;
+    }
     const cache = !opts.bypassCache ? getEdgeCache() : null;
-    const cacheKey = `${TB_CLOUD_CACHE_PREFIX}${md5Hex(this.apiKey)}`;
     if (cache) {
       try {
         const hit = await cache.match(new Request(cacheKey));
         if (hit) {
           const parsed = (await hit.json()) as TorBoxCloudItem[];
-          if (Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed)) {
+            tbCloudIsolateCache = {
+              key: hashKey,
+              items: parsed,
+              expiresAt: now + TB_CLOUD_CACHE_TTL_SECONDS * 1000,
+            };
+            return parsed;
+          }
         }
       } catch {
         // Non-fatal
@@ -298,6 +321,7 @@ export class TorBoxClient {
         const totalFileSize = files ? files.reduce((sum, f) => sum + (f.size || 0), 0) : 0;
         items.push({
           id: entry.id,
+          fileId: mainVideo?.id,
           protocol,
           name: entry.name || mainVideo?.short_name || mainVideo?.name || `TorBox ${protocol} #${entry.id}`,
           sizeBytes: mainVideo?.size || entry.size || totalFileSize || 0,
@@ -317,6 +341,14 @@ export class TorBoxClient {
       if (!Number.isNaN(tA) && !Number.isNaN(tB) && tA !== tB) return tB - tA;
       return b.id - a.id;
     });
+
+    if (items.length > 0) {
+      tbCloudIsolateCache = {
+        key: hashKey,
+        items,
+        expiresAt: now + TB_CLOUD_CACHE_TTL_SECONDS * 1000,
+      };
+    }
 
     if (cache && items.length > 0) {
       try {
@@ -417,6 +449,64 @@ export class TorBoxClient {
       throw new Error(`TorBox torrent requestdl error: ${json.detail || json.error || 'unknown'}`);
     }
     return json.data;
+  }
+
+  async getUsenetById(usenetId: number, bypassCache = true): Promise<TorBoxDownloadItem | null> {
+    const url = new URL(`${this.baseUrl}/usenet/mylist`);
+    url.searchParams.set('id', String(usenetId));
+    if (bypassCache) url.searchParams.set('bypass_cache', 'true');
+    const res = await fetch(url.toString(), { headers: this.authHeaders() });
+    if (!res.ok) return null;
+    const json = (await res.json()) as TorBoxEnvelope<TorBoxDownloadItem | TorBoxDownloadItem[] | null>;
+    if (!json.data) return null;
+    return Array.isArray(json.data) ? (json.data.find((d) => d.id === usenetId) ?? null) : json.data;
+  }
+
+  async getTorrentById(torrentId: number, bypassCache = true): Promise<TorBoxDownloadItem | null> {
+    const url = new URL(`${this.baseUrl}/torrents/mylist`);
+    url.searchParams.set('id', String(torrentId));
+    if (bypassCache) url.searchParams.set('bypass_cache', 'true');
+    const res = await fetch(url.toString(), { headers: this.authHeaders() });
+    if (!res.ok) return null;
+    const json = (await res.json()) as TorBoxEnvelope<TorBoxDownloadItem | TorBoxDownloadItem[] | null>;
+    if (!json.data) return null;
+    return Array.isArray(json.data) ? (json.data.find((d) => d.id === torrentId) ?? null) : json.data;
+  }
+
+  /**
+   * Direct single-round-trip CDN redirect using `redirect=true` (~290ms vs ~565ms JSON + mylist).
+   * Falls back to JSON `requestdl` if the endpoint returns 200 JSON instead of a 30x redirect.
+   */
+  async requestDirectRedirectUrl(
+    protocol: 'usenet' | 'torrent',
+    downloadId: number,
+    fileId: number,
+    userIp?: string
+  ): Promise<string> {
+    const endpoint = protocol === 'usenet' ? '/usenet/requestdl' : '/torrents/requestdl';
+    const idParam = protocol === 'usenet' ? 'usenet_id' : 'torrent_id';
+    const url = new URL(`${this.baseUrl}${endpoint}`);
+    url.searchParams.set('token', this.apiKey);
+    url.searchParams.set(idParam, String(downloadId));
+    url.searchParams.set('file_id', String(fileId));
+    url.searchParams.set('redirect', 'true');
+    if (userIp) url.searchParams.set('user_ip', userIp);
+
+    const res = await fetch(url.toString(), {
+      headers: this.authHeaders(),
+      redirect: 'manual',
+    });
+    const loc = res.headers.get('location');
+    if (loc && (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307)) {
+      return loc;
+    }
+    if (res.ok) {
+      const json = (await res.json()) as TorBoxEnvelope<string>;
+      if (json.success && json.data) return json.data;
+    }
+    return protocol === 'usenet'
+      ? this.requestUsenetDownloadLink(downloadId, fileId, userIp)
+      : this.requestTorrentDownloadLink(downloadId, fileId, userIp);
   }
 
   async deleteUsenetDownload(usenetId: number): Promise<void> {

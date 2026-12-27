@@ -32,12 +32,19 @@ import type { Stream } from '../types/stremio';
 import { signPayload } from '../utils/crypto';
 import { evictDeadSceneFromKv } from '../utils/library';
 import { evictDeadMovieFromKv } from '../utils/moviesLibrary';
-import { preResolveTorboxStream } from './resolve';
+import {
+  getIndexedStreams,
+  indexerResultToPlayableEntry,
+  upsertIndexedStreams,
+} from '../utils/playableIndex';
+import { addToWantlist } from '../utils/profile';
+import { preResolveEasynewsStream, preResolveTorboxStream } from './resolve';
 
 export interface ResolveTokenPayload {
   protocol: 'usenet' | 'torrent' | 'rd' | 'easynews';
   sceneId?: string;
   torboxId?: number;
+  fileId?: number;
   url?: string;
   magnet?: string;
   title: string;
@@ -56,6 +63,9 @@ interface EdgeSearchCacheEntry {
 const EDGE_SEARCH_PREFIX = 'https://cache.nuvio-adult-addon.local/v14-search/';
 const EDGE_SEARCH_TTL_SECONDS = 600;
 const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
+
+// Coalesce concurrent /meta prefetch + /stream requests in the same Cloudflare isolate
+const inFlightSearches = new Map<string, Promise<IndexerResult[]>>();
 
 function buildMatchHint(mediaItem: NormalizedMediaItem): string {
   const females = mediaItem.performers
@@ -208,6 +218,7 @@ export function matchCloudItemsList(
       cached: true,
       fromMyCloud: true,
       torboxId: cloud.id,
+      fileId: cloud.fileId ?? mainFile?.id,
       cacheHash: cloud.hash?.toLowerCase() || `tbid:${cloud.protocol}:${cloud.id}`,
     });
   }
@@ -308,6 +319,20 @@ async function searchAllProvidersForScene(
   return collected;
 }
 
+function searchAllProvidersCoalesced(
+  sceneId: string,
+  config: ResolvedConfig,
+  mediaItem: NormalizedMediaItem
+): Promise<IndexerResult[]> {
+  const existing = inFlightSearches.get(sceneId);
+  if (existing) return existing;
+  const promise = searchAllProvidersForScene(config, mediaItem).finally(() => {
+    inFlightSearches.delete(sceneId);
+  });
+  inFlightSearches.set(sceneId, promise);
+  return promise;
+}
+
 async function annotateTorboxCacheStatus(
   config: ResolvedConfig,
   results: IndexerResult[]
@@ -347,12 +372,65 @@ async function annotateTorboxCacheStatus(
 export async function prefetchStreamsForScene(
   config: ResolvedConfig,
   rawId: string,
-  _kv?: KVNamespace,
+  kv?: KVNamespace,
   userIp?: string
 ): Promise<void> {
   try {
     const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
-    if (id.startsWith('tb:')) return;
+    const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+
+    // Direct My TorBox Cloud prefetch (pre-resolves direct redirect URL before user taps Play!)
+    const tbMatch = id.match(/^tb:(usenet|torrent):(\d+)$/i);
+    if (tbMatch) {
+      if (!torbox.isConfigured) return;
+      const proto = tbMatch[1].toLowerCase() as 'usenet' | 'torrent';
+      const torboxId = Number.parseInt(tbMatch[2], 10);
+      const cloudItems = await torbox.getMyCloudItems().catch(() => []);
+      const found = cloudItems.find((item) => item.protocol === proto && item.id === torboxId);
+      if (found) {
+        await preResolveTorboxStream(
+          config,
+          {
+            protocol: proto,
+            sceneId: id,
+            torboxId: found.id,
+            fileId: found.fileId,
+            title: found.name,
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          },
+          userIp
+        );
+      }
+      return;
+    }
+
+    // Check KV playable_index_v2 first for instant pre-resolve without any indexer search
+    const indexed = kv ? await getIndexedStreams(kv, id) : [];
+    const exactIndexed = indexed.find(
+      (r) =>
+        r.matchScore >= EXACT_MATCH_SCORE &&
+        (r.protocol === 'usenet' || r.protocol === 'torrent') &&
+        r.cached &&
+        r.torboxId
+    );
+    if (exactIndexed) {
+      await preResolveTorboxStream(
+        config,
+        {
+          protocol: exactIndexed.protocol as 'usenet' | 'torrent',
+          sceneId: id,
+          torboxId: exactIndexed.torboxId,
+          fileId: exactIndexed.fileId,
+          url: exactIndexed.downloadUrl,
+          magnet: exactIndexed.magnetUrl,
+          title: exactIndexed.title,
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        },
+        userIp
+      );
+      return;
+    }
+
     const existing = await readEdgeSearchCache(id);
     if (existing) return;
 
@@ -360,12 +438,11 @@ export async function prefetchStreamsForScene(
     const mediaItem = await metadata.getMediaItem(id);
     if (!mediaItem) return;
 
-    const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
     const matchHint = buildMatchHint(mediaItem);
     const mediaSummary = summarizeMediaForCache(mediaItem);
     const [cloudHits, results] = await Promise.all([
       matchMyCloudForMediaItem(torbox, mediaItem),
-      searchAllProvidersForScene(config, mediaItem),
+      searchAllProvidersCoalesced(id, config, mediaItem),
     ]);
     if (results.length > 0) {
       await annotateTorboxCacheStatus(config, results);
@@ -374,10 +451,18 @@ export async function prefetchStreamsForScene(
 
     const merged = [...cloudHits, ...results];
     if (merged.length > 0) {
-      // Background pre-resolve #1 TorBox Cached stream's direct CDN URL (using user's real IP for nearest CDN!)
       const minScore = getMinMatchScore(mediaItem);
       const strict = merged.filter((r) => r.matchScore >= minScore);
       const ranked = rankAndFilterResults(strict, config);
+      if (kv && ranked.length > 0) {
+        const toSave = ranked
+          .filter((r) => r.cached || r.protocol === 'easynews')
+          .slice(0, 3)
+          .map((r) => indexerResultToPlayableEntry(r));
+        if (toSave.length > 0) {
+          await upsertIndexedStreams(kv, [{ mediaId: id, streams: toSave }]);
+        }
+      }
       const topCached = ranked.find(
         (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
       );
@@ -388,6 +473,7 @@ export async function prefetchStreamsForScene(
             protocol: topCached.protocol as 'torrent' | 'usenet',
             sceneId: id,
             torboxId: topCached.torboxId,
+            fileId: topCached.fileId,
             url: topCached.downloadUrl,
             magnet: topCached.magnetUrl,
             title: topCached.title,
@@ -396,6 +482,17 @@ export async function prefetchStreamsForScene(
           },
           userIp
         );
+      } else {
+        const topEn = ranked.find((r) => r.protocol === 'easynews' && r.downloadUrl);
+        if (topEn?.downloadUrl) {
+          await preResolveEasynewsStream(config, {
+            protocol: 'easynews',
+            sceneId: id,
+            url: topEn.downloadUrl,
+            title: topEn.title,
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          });
+        }
       }
     }
   } catch {
@@ -439,6 +536,7 @@ export async function handleStream(
       protocol: proto,
       sceneId: id,
       torboxId: found.id,
+      fileId: found.fileId,
       title: found.name,
       exp,
     };
@@ -447,12 +545,12 @@ export async function handleStream(
     return {
       streams: [
         {
-          name: `☁️ TorBox Cloud\n${info.resolution}`,
-          description: `🎯 Exact · 📦 ${formatBytes(found.sizeBytes)} · 🔍 My Cloud (${protoLabel})\n📄 ${formatShortFilename(found.name)}`,
+          name: `▶️ Instant Play\n${info.resolution}`,
+          description: `🎯 Exact · 📦 ${formatBytes(found.sizeBytes)} · ⚡ Fast-Start · 🔍 My Cloud (${protoLabel})\n📄 ${formatShortFilename(found.name)}`,
           url: resolveUrl,
           behaviorHints: {
             notWebReady: false,
-            bingeGroup: `nuvio-adult-cloud-${proto}-${info.resolution}`,
+            bingeGroup: config.netflixCleanMode ? 'personal-netflix-primary' : `nuvio-adult-cloud-${proto}-${info.resolution}`,
             filename: found.name,
             videoSize: found.sizeBytes || undefined,
           },
@@ -461,13 +559,26 @@ export async function handleStream(
     };
   }
 
-  // Check local PoP Edge Cache (already includes TorBox checkCached status + mediaSummary!)
+  // Fast-Return Gate: check KV playable_index_v2 & Edge cache before touching any live indexer!
+  const indexedHits = extra?.kv ? await getIndexedStreams(extra.kv, id) : [];
   let cachedEntry: EdgeSearchCacheEntry | null = await readEdgeSearchCache(id);
-  const didFreshSearch = !cachedEntry;
+  const hasExactTorboxIndexed = indexedHits.some(
+    (r) =>
+      r.matchScore >= EXACT_MATCH_SCORE &&
+      (r.protocol === 'usenet' || r.protocol === 'torrent') &&
+      Boolean(r.cached) &&
+      Boolean(r.torboxId)
+  );
+
+  const didFreshSearch = !cachedEntry && !hasExactTorboxIndexed;
   let mediaForCloud: NormalizedMediaItem | undefined = cachedEntry?.mediaSummary;
   let liveCloudHits: IndexerResult[] = [];
+  let usedFastReturn = false;
 
-  if (!cachedEntry) {
+  if (hasExactTorboxIndexed && !cachedEntry) {
+    // Instant <120ms return directly from KV playable_index_v2 with 0 indexer calls!
+    usedFastReturn = true;
+  } else if (!cachedEntry) {
     const metadata = new MetadataService(config);
     const mediaItem = await metadata.getMediaItem(id);
 
@@ -477,25 +588,42 @@ export async function handleStream(
 
     mediaForCloud = summarizeMediaForCache(mediaItem);
     const matchHint = buildMatchHint(mediaItem);
-    const [cloudHits, results] = await Promise.all([
-      matchMyCloudForMediaItem(torbox, mediaItem),
-      searchAllProvidersForScene(config, mediaItem),
-    ]);
-    liveCloudHits = cloudHits;
-    if (results.length > 0) {
-      await annotateTorboxCacheStatus(config, results);
-      cachedEntry = { matchHint, mediaSummary: mediaForCloud, results };
-      await writeEdgeSearchCache(id, cachedEntry);
+    // Check My TorBox Cloud first (L1/L2 cached <1ms) — if Exact cloud hit exists, skip all 7 indexers!
+    liveCloudHits = await matchMyCloudForMediaItem(torbox, mediaItem);
+    const hasExactCloudHit = liveCloudHits.some((r) => r.matchScore >= EXACT_MATCH_SCORE);
+
+    if (hasExactCloudHit) {
+      usedFastReturn = true;
+      cachedEntry = { matchHint, mediaSummary: mediaForCloud, results: [] };
+    } else {
+      const results = await searchAllProvidersCoalesced(id, config, mediaItem);
+      if (results.length > 0) {
+        await annotateTorboxCacheStatus(config, results);
+        cachedEntry = { matchHint, mediaSummary: mediaForCloud, results };
+        await writeEdgeSearchCache(id, cachedEntry);
+      }
     }
   } else if (mediaForCloud && torbox.isConfigured) {
     // Always merge fresh 30s-cached My TorBox Cloud hits so newly finished NZBs immediately hit #1!
     liveCloudHits = await matchMyCloudForMediaItem(torbox, mediaForCloud);
   }
 
-  const allResults = [...liveCloudHits, ...(cachedEntry?.results || [])];
+  const allResults = [...liveCloudHits, ...indexedHits, ...(cachedEntry?.results || [])];
   const matchHint = cachedEntry?.matchHint || '';
   if (allResults.length === 0) {
     if (didFreshSearch && extra?.kv && extra?.waitUntil) {
+      if (mediaForCloud) {
+        extra.waitUntil(
+          addToWantlist(extra.kv, {
+            id,
+            kind: mediaForCloud.kind === 'movie' ? 'movie' : 'scene',
+            title: mediaForCloud.title,
+            date: mediaForCloud.date,
+            studioName: mediaForCloud.site?.name,
+            performerNames: mediaForCloud.performers.map((p) => p.name).slice(0, 4),
+          })
+        );
+      }
       if (id.includes(':scene:')) extra.waitUntil(evictDeadSceneFromKv(extra.kv, id));
       else if (id.includes(':movie:')) extra.waitUntil(evictDeadMovieFromKv(extra.kv, id));
     }
@@ -561,18 +689,21 @@ export async function handleStream(
       candidate.container === 'mp4' &&
       (candidate.resolution === '1080p' || candidate.resolution === '720p') &&
       (!candidate.sizeBytes || candidate.sizeBytes <= 3.5 * 1024 ** 3);
+    const fastStartBadge =
+      candidate.moovFastStart === true ? '⚡ Fast-Start' : isFastSeekMp4 ? '⚡ Fast-Seek' : null;
     const compactMeta = [
       matchBadge,
       `📦 ${formatBytes(candidate.sizeBytes)}`,
       candidate.codec ? `🎞️ ${candidate.codec}` : null,
       candidate.container === 'mp4' ? 'MP4' : candidate.container === 'mkv' ? 'MKV' : null,
-      isFastSeekMp4 ? '⚡ Fast-Seek' : null,
+      fastStartBadge,
       candidate.isSplitScenes ? '📂 Split Scenes' : null,
       candidate.isCompilation ? '📚 Compilation' : null,
     ]
       .filter(Boolean)
       .join(' · ');
     const shortFile = formatShortFilename(candidate.title);
+    const primaryBinge = config.netflixCleanMode ? 'personal-netflix-primary' : undefined;
 
     // 1. Easynews instant HTTPS stream
     if (candidate.protocol === 'easynews' && candidate.downloadUrl) {
@@ -594,7 +725,7 @@ export async function handleStream(
         url: enResolveUrl,
         behaviorHints: {
           notWebReady: false,
-          bingeGroup: `nuvio-adult-easynews-${candidate.resolution}`,
+          bingeGroup: primaryBinge || `nuvio-adult-easynews-${candidate.resolution}`,
           filename: candidate.title,
           videoSize: candidate.sizeBytes || undefined,
         },
@@ -608,6 +739,7 @@ export async function handleStream(
         protocol: candidate.protocol,
         sceneId: id,
         torboxId: candidate.torboxId,
+        fileId: candidate.fileId,
         url: candidate.downloadUrl,
         magnet: candidate.magnetUrl,
         title: candidate.title,
@@ -634,7 +766,7 @@ export async function handleStream(
         url: resolveUrl,
         behaviorHints: {
           notWebReady: false,
-          bingeGroup: `nuvio-adult-${candidate.fromMyCloud ? 'cloud' : candidate.protocol}-${candidate.resolution}`,
+          bingeGroup: primaryBinge || `nuvio-adult-${candidate.fromMyCloud ? 'cloud' : candidate.protocol}-${candidate.resolution}`,
           filename: candidate.title,
           videoSize: candidate.sizeBytes || undefined,
         },
@@ -668,7 +800,7 @@ export async function handleStream(
         url: rdResolveUrl,
         behaviorHints: {
           notWebReady: false,
-          bingeGroup: `nuvio-adult-rd-${candidate.resolution}`,
+          bingeGroup: primaryBinge || `nuvio-adult-rd-${candidate.resolution}`,
           filename: candidate.title,
           videoSize: candidate.sizeBytes || undefined,
         },
@@ -679,7 +811,7 @@ export async function handleStream(
   // Preserve confidence tiers when merging providers:
   // Tier 1 (Exact >= 75): My Cloud -> TorBox Usenet -> TorBox Torrent -> Easynews LAX -> Real-Debrid
   // Tier 2 (Match < 75):  My Cloud -> TorBox Usenet -> TorBox Torrent -> Easynews LAX -> Real-Debrid
-  const instantStreams = [
+  const rawOrdered = [
     ...exactCloud.slice(0, 4),
     ...exactTorbox.slice(0, 6),
     ...exactEasynews.slice(0, 7),
@@ -688,9 +820,69 @@ export async function handleStream(
     ...goodTorbox.slice(0, 6),
     ...goodEasynews.slice(0, 7),
     ...goodRd.slice(0, 4),
-  ].slice(0, 20);
+  ];
 
-  // Pre-resolve the #1 TorBox Cached CDN URL in background so tapping Play redirects in < 30ms
+  // Netflix Clean Mode (default ON): curate 3-5 clean, distinct streams with #1 labeled "▶️ Instant Play"
+  let instantStreams: Stream[];
+  if (config.netflixCleanMode && rawOrdered.length > 0) {
+    const picked: Stream[] = [];
+    const primary = rawOrdered[0];
+    const primaryRes = primary.name.split('\n')[1] || '1080p';
+    picked.push({
+      ...primary,
+      name: `▶️ Instant Play\n${primaryRes}`,
+    });
+
+    // Optional distinct 4K UHD instant stream (if primary wasn't already 2160p)
+    if (primaryRes !== '2160p') {
+      const uhd = rawOrdered.find(
+        (s, idx) => idx > 0 && s.name.includes('2160p') && !s.name.includes('Real-Debrid')
+      );
+      if (uhd) {
+        picked.push({
+          ...uhd,
+          name: `✨ 4K UHD\n2160p`,
+        });
+      }
+    }
+
+    // Add 1 Easynews backup (if not already picked) and 1 Real-Debrid backup (if not already picked)
+    const usedUrls = new Set(picked.map((p) => p.url));
+    const enBackup = rawOrdered.find((s) => !usedUrls.has(s.url) && s.name.includes('Easynews'));
+    if (enBackup) {
+      picked.push(enBackup);
+      usedUrls.add(enBackup.url);
+    }
+    const rdBackup = rawOrdered.find((s) => !usedUrls.has(s.url) && s.name.includes('Real-Debrid'));
+    if (rdBackup) {
+      picked.push(rdBackup);
+      usedUrls.add(rdBackup.url);
+    }
+    // Fill up to 4 cards if fewer distinct backups were present
+    for (const s of rawOrdered) {
+      if (picked.length >= 4) break;
+      if (!usedUrls.has(s.url)) {
+        picked.push(s);
+        usedUrls.add(s.url);
+      }
+    }
+    instantStreams = picked.slice(0, 5);
+  } else {
+    instantStreams = rawOrdered.slice(0, 20);
+  }
+
+  // Persist top 3 instant candidates into KV playable_index_v2 on fresh searches for instant future opens
+  if (!usedFastReturn && extra?.kv && extra?.waitUntil && ranked.length > 0) {
+    const toIndex = ranked
+      .filter((r) => r.cached || r.protocol === 'easynews')
+      .slice(0, 3)
+      .map((r) => indexerResultToPlayableEntry(r));
+    if (toIndex.length > 0) {
+      extra.waitUntil(upsertIndexedStreams(extra.kv, [{ mediaId: id, streams: toIndex }]));
+    }
+  }
+
+  // Pre-resolve #1 TorBox Cached CDN URL (or #1 Easynews LAX URL) in background so tapping Play redirects in < 25ms
   const firstTorboxCandidate = ranked.find(
     (r) => (r.protocol === 'torrent' || r.protocol === 'usenet') && r.cached
   );
@@ -702,6 +894,7 @@ export async function handleStream(
           protocol: firstTorboxCandidate.protocol as 'torrent' | 'usenet',
           sceneId: id,
           torboxId: firstTorboxCandidate.torboxId,
+          fileId: firstTorboxCandidate.fileId,
           url: firstTorboxCandidate.downloadUrl,
           magnet: firstTorboxCandidate.magnetUrl,
           title: firstTorboxCandidate.title,
@@ -711,6 +904,19 @@ export async function handleStream(
         extra.userIp
       )
     );
+  } else if (extra?.waitUntil) {
+    const firstEn = ranked.find((r) => r.protocol === 'easynews' && r.downloadUrl);
+    if (firstEn?.downloadUrl) {
+      extra.waitUntil(
+        preResolveEasynewsStream(config, {
+          protocol: 'easynews',
+          sceneId: id,
+          url: firstEn.downloadUrl,
+          title: firstEn.title,
+          exp,
+        })
+      );
+    }
   }
 
   // Self-heal dead legacy cards: if a fresh full search finds 0 strict TorBox/Easynews instant streams,

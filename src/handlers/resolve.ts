@@ -16,37 +16,64 @@ function sleep(ms: number): Promise<void> {
 
 const RESOLVED_CACHE_ORIGIN = 'https://cache.nuvio-adult.internal/v2-resolved/';
 const RESOLVED_CACHE_TTL_SECONDS = 900; // 15 min local PoP cache for TorBox/RD direct CDN URLs
+const EASYNEWS_RESOLVED_TTL_SECONDS = 480; // 8 min local PoP cache for LAX-enforced Easynews redirects
+const L1_RESOLVED_TTL_MS = 10 * 60 * 1000; // 10 min in-isolate memory cache (<1ms)
+const l1ResolvedCache = new Map<string, { url: string; exp: number }>();
+
+export function resetResolvedUrlCacheForTest(): void {
+  l1ResolvedCache.clear();
+}
 
 function buildResolvedCacheKey(protocol: string, payload: ResolveTokenPayload): string {
   const source = payload.torboxId
-    ? `tbid:${payload.torboxId}`
+    ? `tbid:${payload.torboxId}:f:${payload.fileId ?? 'auto'}`
     : payload.magnet || payload.url || payload.title;
   return `${protocol}/${md5Hex(`${protocol}:${source}`)}`;
 }
 
 async function readResolvedUrlCache(key: string): Promise<string | null> {
+  const now = Date.now();
+  const mem = l1ResolvedCache.get(key);
+  if (mem && now < mem.exp) {
+    return mem.url;
+  }
+  if (mem) l1ResolvedCache.delete(key);
   try {
     const cache = (caches as unknown as { default?: Cache }).default;
     if (!cache) return null;
     const hit = await cache.match(new Request(`${RESOLVED_CACHE_ORIGIN}${key}`));
     if (!hit) return null;
     const url = (await hit.text()).trim();
-    return /^https?:\/\//i.test(url) ? url : null;
+    if (/^https?:\/\//i.test(url)) {
+      l1ResolvedCache.set(key, { url, exp: now + L1_RESOLVED_TTL_MS });
+      return url;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-async function writeResolvedUrlCache(key: string, cdnUrl: string): Promise<void> {
+async function writeResolvedUrlCache(
+  key: string,
+  cdnUrl: string,
+  ttlSeconds = RESOLVED_CACHE_TTL_SECONDS
+): Promise<void> {
+  if (!/^https?:\/\//i.test(cdnUrl)) return;
+  if (l1ResolvedCache.size > 500) {
+    const firstKey = l1ResolvedCache.keys().next().value;
+    if (firstKey) l1ResolvedCache.delete(firstKey);
+  }
+  l1ResolvedCache.set(key, { url: cdnUrl, exp: Date.now() + Math.min(ttlSeconds * 1000, L1_RESOLVED_TTL_MS) });
   try {
     const cache = (caches as unknown as { default?: Cache }).default;
-    if (!cache || !/^https?:\/\//i.test(cdnUrl)) return;
+    if (!cache) return;
     await cache.put(
       new Request(`${RESOLVED_CACHE_ORIGIN}${key}`),
       new Response(cdnUrl, {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': `public, max-age=${RESOLVED_CACHE_TTL_SECONDS}`,
+          'Cache-Control': `public, max-age=${ttlSeconds}`,
         },
       })
     );
@@ -56,8 +83,34 @@ async function writeResolvedUrlCache(key: string, cdnUrl: string): Promise<void>
 }
 
 /**
+ * Quietly resolves an Easynews LAX redirect URL in background (strictly preserving enforceLaxHost).
+ */
+export async function preResolveEasynewsStream(
+  config: ResolvedConfig,
+  payload: ResolveTokenPayload
+): Promise<void> {
+  try {
+    if (payload.protocol !== 'easynews' || !payload.url) return;
+    if (!config.easynewsUsername || !config.easynewsPassword) return;
+    const cacheKey = buildResolvedCacheKey('easynews', payload);
+    const existing = await readResolvedUrlCache(cacheKey);
+    if (existing) return;
+    const directUrl = await resolveEasynewsDirectUrl(
+      payload.url,
+      config.easynewsUsername,
+      config.easynewsPassword
+    );
+    if (directUrl) {
+      await writeResolvedUrlCache(cacheKey, directUrl, EASYNEWS_RESOLVED_TTL_SECONDS);
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
  * Quietly resolves a cached TorBox torrent/usenet item to its direct CDN URL in the background
- * (via waitUntil) so tapping Play 1-2s later redirects in < 30ms instead of waiting ~1.2s.
+ * (via waitUntil) so tapping Play 1-2s later redirects in < 25ms instead of waiting ~1.5s.
  */
 export async function preResolveTorboxStream(
   config: ResolvedConfig,
@@ -72,6 +125,20 @@ export async function preResolveTorboxStream(
     const cacheKey = buildResolvedCacheKey(payload.protocol, payload);
     const existing = await readResolvedUrlCache(cacheKey);
     if (existing) return;
+
+    // Zero-mylist fast path: direct redirect=true when both torboxId and fileId are known
+    if (payload.torboxId && payload.fileId) {
+      const cdnUrl = await torbox.requestDirectRedirectUrl(
+        payload.protocol,
+        payload.torboxId,
+        payload.fileId,
+        userIp
+      );
+      if (cdnUrl) {
+        await writeResolvedUrlCache(cacheKey, cdnUrl);
+      }
+      return;
+    }
 
     let downloadId: number | undefined = payload.torboxId;
     if (!downloadId) {
@@ -93,20 +160,21 @@ export async function preResolveTorboxStream(
 
     if (!downloadId) return;
 
-    const list =
+    const item =
       payload.protocol === 'usenet'
-        ? await torbox.getUsenetList(true).catch(() => [])
-        : await torbox.getTorrentList(true).catch(() => []);
-    const item = list.find((entry) => entry.id === downloadId);
+        ? await torbox.getUsenetById(downloadId, true).catch(() => null)
+        : await torbox.getTorrentById(downloadId, true).catch(() => null);
     if (!item || !isDownloadReady(item)) return;
 
     const videoFile = pickMainVideoFile(item.files, payload.matchHint);
     if (!videoFile) return;
 
-    const cdnUrl =
-      payload.protocol === 'usenet'
-        ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id, userIp)
-        : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id, userIp);
+    const cdnUrl = await torbox.requestDirectRedirectUrl(
+      payload.protocol,
+      downloadId,
+      videoFile.id,
+      userIp
+    );
     if (cdnUrl) {
       await writeResolvedUrlCache(cacheKey, cdnUrl);
     }
@@ -154,22 +222,28 @@ export async function handleResolve(opts: {
     return { status: 410, message: 'Stream link expired — please refresh streams' };
   }
 
-  // Easynews instant HTTPS redirect (always live-enforced to LAX, never cached globally)
+  const cacheKey = buildResolvedCacheKey(protocol, payload);
+
+  // Easynews instant HTTPS redirect (strictly LAX-enforced, cached locally for 8 min)
   if (protocol === 'easynews') {
     if (!config.easynewsUsername || !config.easynewsPassword) {
       return { status: 503, message: 'Easynews credentials are not configured' };
     }
     if (!payload.url) return { status: 400, message: 'Missing Easynews URL' };
+    const cachedEnUrl = await readResolvedUrlCache(cacheKey);
+    if (cachedEnUrl) {
+      return { status: 302, redirectUrl: cachedEnUrl, payload };
+    }
     const directUrl = await resolveEasynewsDirectUrl(
       payload.url,
       config.easynewsUsername,
       config.easynewsPassword
     );
+    await writeResolvedUrlCache(cacheKey, directUrl, EASYNEWS_RESOLVED_TTL_SECONDS);
     return { status: 302, redirectUrl: directUrl, payload };
   }
 
-  // Fast path: return pre-resolved TorBox/Real-Debrid CDN URL in < 20ms from local PoP Edge Cache
-  const cacheKey = buildResolvedCacheKey(protocol, payload);
+  // Fast path: return pre-resolved TorBox/Real-Debrid CDN URL in < 20ms from L1/L2 cache
   if (!opts.existingId) {
     const cachedCdnUrl = await readResolvedUrlCache(cacheKey);
     if (cachedCdnUrl) {
@@ -178,7 +252,7 @@ export async function handleResolve(opts: {
   }
 
   const maxPolls = opts.maxPolls ?? 6;
-  const pollDelayMs = opts.pollDelayMs ?? 1500;
+  const pollDelayMs = opts.pollDelayMs ?? 1000;
   const hop = opts.hop ?? 0;
 
   // Real-Debrid torrent resolution
@@ -242,6 +316,18 @@ export async function handleResolve(opts: {
     ? Number.parseInt(opts.existingId, 10) || undefined
     : payload.torboxId;
   try {
+    // Zero-mylist fast path: direct redirect=true when both torboxId and fileId are known
+    if (!opts.existingId && payload.torboxId && payload.fileId) {
+      const cdnUrl = await torbox.requestDirectRedirectUrl(
+        protocol,
+        payload.torboxId,
+        payload.fileId,
+        opts.userIp
+      );
+      await writeResolvedUrlCache(cacheKey, cdnUrl);
+      return { status: 302, redirectUrl: cdnUrl, payload };
+    }
+
     if (!downloadId) {
       if (protocol === 'usenet') {
         if (!payload.url) return { status: 400, message: 'Missing NZB URL' };
@@ -265,19 +351,28 @@ export async function handleResolve(opts: {
     }
 
     for (let attempt = 0; attempt < maxPolls; attempt++) {
-      const list =
+      let item =
         protocol === 'usenet'
-          ? await torbox.getUsenetList(true)
-          : await torbox.getTorrentList(true);
+          ? await torbox.getUsenetById(downloadId, true).catch(() => null)
+          : await torbox.getTorrentById(downloadId, true).catch(() => null);
 
-      const item = list.find((entry) => entry.id === downloadId);
+      if (!item) {
+        const list =
+          protocol === 'usenet'
+            ? await torbox.getUsenetList(true)
+            : await torbox.getTorrentList(true);
+        item = list.find((entry) => entry.id === downloadId) ?? null;
+      }
+
       if (item && isDownloadReady(item)) {
         const videoFile = pickMainVideoFile(item.files, payload.matchHint);
         if (videoFile) {
-          const cdnUrl =
-            protocol === 'usenet'
-              ? await torbox.requestUsenetDownloadLink(downloadId, videoFile.id, opts.userIp)
-              : await torbox.requestTorrentDownloadLink(downloadId, videoFile.id, opts.userIp);
+          const cdnUrl = await torbox.requestDirectRedirectUrl(
+            protocol,
+            downloadId,
+            videoFile.id,
+            opts.userIp
+          );
           await writeResolvedUrlCache(cacheKey, cdnUrl);
           return { status: 302, redirectUrl: cdnUrl, payload };
         }

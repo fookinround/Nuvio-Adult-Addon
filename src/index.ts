@@ -1,8 +1,14 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { decodeUserConfig, isAuthorized, resolveConfig } from './config/env';
+import { TorBoxClient } from './debrid/torbox';
 import { handleCatalog } from './handlers/catalog';
 import { renderConfigurePage } from './handlers/configure';
+import {
+  buildDashboardData,
+  renderDashboardPage,
+  searchNewznabForDashboard,
+} from './handlers/dashboard';
 import { buildManifest } from './handlers/manifest';
 import { handleMeta } from './handlers/meta';
 import { handleResolve } from './handlers/resolve';
@@ -10,6 +16,7 @@ import { handleStream, prefetchStreamsForScene } from './handlers/stream';
 import { EASYNEWS_PINNED_FARM } from './indexers/easynews';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
+import type { MetaPreview } from './types/stremio';
 import {
   loadVerifiedLibrary,
   resetRejectedScenes,
@@ -22,7 +29,18 @@ import {
   revalidateLegacyMovies,
   runMovieHarvest,
 } from './utils/moviesLibrary';
-import { ackBackupQueueItems, loadTasteProfile, recordScenePlay } from './utils/profile';
+import { runDailyCloudRetention, runOpenConnectPrewarm } from './utils/openConnect';
+import { evictIndexedStreams } from './utils/playableIndex';
+import {
+  ackBackupQueueItems,
+  addToMyList,
+  addToWantlist,
+  hideMediaId,
+  loadTasteProfile,
+  recordScenePlay,
+  removeFromMyList,
+  removeFromWantlist,
+} from './utils/profile';
 import { runUsenetDiscoveryRadar } from './utils/usenetRadar';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -119,43 +137,58 @@ app.get('/catalog/:type/:id/:extra', async (c) => {
 app.get('/catalog/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c);
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const catalogId = c.req.param('id').replace(/\.json$/i, '');
   const res = await handleCatalog(
     auth.config,
     c.req.param('type'),
-    c.req.param('id').replace(/\.json$/i, ''),
+    catalogId,
     undefined,
     c.env.ADDON_PREFS
   );
-  return c.json(res);
+  const cc =
+    catalogId === 'stash-recent-watched' || catalogId === 'tb-my-cloud' || catalogId === 'user-my-list'
+      ? 'public, max-age=10, stale-while-revalidate=60'
+      : 'public, max-age=30, stale-while-revalidate=300';
+  return c.json(res, 200, { 'Cache-Control': cc });
 });
 
 app.get('/:config/catalog/:type/:id/:extra', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const catalogId = c.req.param('id').replace(/\.json$/i, '');
   const res = await handleCatalog(
     auth.config,
     c.req.param('type'),
-    c.req.param('id').replace(/\.json$/i, ''),
+    catalogId,
     c.req.param('extra'),
     c.env.ADDON_PREFS
   );
-  return c.json(res);
+  const cc =
+    catalogId === 'stash-recent-watched' || catalogId === 'tb-my-cloud' || catalogId === 'user-my-list'
+      ? 'public, max-age=10, stale-while-revalidate=60'
+      : 'public, max-age=30, stale-while-revalidate=300';
+  return c.json(res, 200, { 'Cache-Control': cc });
 });
 
 app.get('/:config/catalog/:type/:id', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const catalogId = c.req.param('id').replace(/\.json$/i, '');
   const res = await handleCatalog(
     auth.config,
     c.req.param('type'),
-    c.req.param('id').replace(/\.json$/i, ''),
+    catalogId,
     undefined,
     c.env.ADDON_PREFS
   );
-  return c.json(res);
+  const cc =
+    catalogId === 'stash-recent-watched' || catalogId === 'tb-my-cloud' || catalogId === 'user-my-list'
+      ? 'public, max-age=10, stale-while-revalidate=60'
+      : 'public, max-age=30, stale-while-revalidate=300';
+  return c.json(res, 200, { 'Cache-Control': cc });
 });
 
-// Meta routes (with zero-latency speculative stream prefetch on movie/scene detail open!)
+// Meta routes (with zero-latency speculative stream prefetch on movie/scene/cloud detail open!)
 function triggerMetaPrefetch(
   c: Context<{ Bindings: Env }>,
   config: ResolvedConfig,
@@ -164,7 +197,10 @@ function triggerMetaPrefetch(
 ) {
   const decoded = decodeURIComponent(rawId);
   const isPlayable =
-    decoded.includes(':scene:') || decoded.includes(':movie:') || decoded.includes(':jav:');
+    decoded.includes(':scene:') ||
+    decoded.includes(':movie:') ||
+    decoded.includes(':jav:') ||
+    decoded.startsWith('tb:');
   if (!isPlayable) return;
   const userIp = c.req.header('CF-Connecting-IP') || undefined;
   try {
@@ -190,7 +226,7 @@ app.get('/meta/:type/:id', async (c) => {
   const rawId = c.req.param('id');
   const res = await handleMeta(auth.config, rawId, c.env.ADDON_PREFS);
   triggerMetaPrefetch(c, auth.config, type, rawId);
-  return c.json(res);
+  return c.json(res, 200, { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' });
 });
 
 app.get('/:config/meta/:type/:id', async (c) => {
@@ -200,7 +236,7 @@ app.get('/:config/meta/:type/:id', async (c) => {
   const rawId = c.req.param('id');
   const res = await handleMeta(auth.config, rawId, c.env.ADDON_PREFS);
   triggerMetaPrefetch(c, auth.config, type, rawId);
-  return c.json(res);
+  return c.json(res, 200, { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' });
 });
 
 // Stream routes
@@ -423,12 +459,132 @@ app.post('/:config/admin/revalidate-movies', async (c) => {
   return c.json({ ok: true, ...res });
 });
 
+// Personal Netflix v3.0 Control Center PWA & API routes (private prefix protected)
+app.get('/:config/dashboard', (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  return c.html(renderDashboardPage(auth.config, auth.prefix));
+});
+
+app.get('/:config/api/dashboard-data', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const data = await buildDashboardData(auth.config, c.env.ADDON_PREFS);
+  return c.json(data);
+});
+
+app.post('/:config/api/like', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as Partial<MetaPreview> & { remove?: boolean };
+  if (!body.id) return c.json({ ok: false, error: 'Missing id' }, 400);
+  if (body.remove) {
+    const myList = await removeFromMyList(c.env.ADDON_PREFS, body.id);
+    return c.json({ ok: true, count: myList.length });
+  }
+  const item: MetaPreview = {
+    id: body.id,
+    type: body.type || (body.id.includes(':movie:') ? 'movie' : 'series'),
+    name: body.name || body.id,
+    poster: body.poster,
+    posterShape: body.posterShape || (body.id.includes(':movie:') ? 'poster' : 'landscape'),
+    background: body.background,
+    description: body.description,
+    genres: body.genres,
+    releaseInfo: body.releaseInfo,
+  };
+  const myList = await addToMyList(c.env.ADDON_PREFS, item);
+  return c.json({ ok: true, count: myList.length });
+});
+
+app.post('/:config/api/hide', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as { id?: string; evictStream?: boolean };
+  if (!body.id) return c.json({ ok: false, error: 'Missing id' }, 400);
+  const hiddenIds = await hideMediaId(c.env.ADDON_PREFS, body.id);
+  if (body.evictStream) {
+    await evictIndexedStreams(c.env.ADDON_PREFS, body.id);
+  }
+  return c.json({ ok: true, count: hiddenIds.length });
+});
+
+app.post('/:config/api/wantlist', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    id?: string;
+    kind?: 'scene' | 'movie';
+    title?: string;
+    date?: string;
+    studioName?: string;
+    performerNames?: string[];
+    remove?: boolean;
+  };
+  if (!body.id) return c.json({ ok: false, error: 'Missing id' }, 400);
+  if (body.remove) {
+    const wantlist = await removeFromWantlist(c.env.ADDON_PREFS, body.id);
+    return c.json({ ok: true, count: wantlist.length });
+  }
+  if (!body.title) return c.json({ ok: false, error: 'Missing title' }, 400);
+  const wantlist = await addToWantlist(c.env.ADDON_PREFS, {
+    id: body.id,
+    kind: body.kind || 'scene',
+    title: body.title,
+    date: body.date,
+    studioName: body.studioName,
+    performerNames: body.performerNames,
+  });
+  return c.json({ ok: true, count: wantlist.length });
+});
+
+app.get('/:config/api/search', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const q = c.req.query('q') || '';
+  const results = await searchNewznabForDashboard(auth.config, q);
+  return c.json({ ok: true, results });
+});
+
+app.post('/:config/api/precache', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const body = (await c.req.json().catch(() => ({}))) as { url?: string; title?: string };
+  if (!body.url) return c.json({ ok: false, error: 'Missing NZB url' }, 400);
+  const torbox = new TorBoxClient(auth.config.torboxBaseUrl, auth.config.torboxApiKey);
+  if (!torbox.isConfigured) return c.json({ ok: false, error: 'TorBox not configured' }, 503);
+  try {
+    const torboxId = await torbox.createUsenetDownload(body.url, body.title);
+    return c.json({ ok: true, torboxId });
+  } catch (err) {
+    return c.json({ ok: false, error: err instanceof Error ? err.message : 'Queue failed' }, 502);
+  }
+});
+
+app.post('/:config/admin/open-connect', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const res = await runOpenConnectPrewarm(auth.config, c.env.ADDON_PREFS, { maxUpgrades: 1 });
+  return c.json({ ok: true, ...res });
+});
+
+app.post('/:config/admin/cloud-retention', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const res = await runDailyCloudRetention(auth.config, c.env.ADDON_PREFS);
+  return c.json({ ok: true, ...res });
+});
+
 export default {
   fetch: app.fetch,
   request: app.request.bind(app),
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const config = resolveConfig(env, {});
-    const runRadar = Math.floor(Date.now() / (5 * 60_000)) % 3 === 0;
+    const nowDate = new Date();
+    const tick5 = Math.floor(nowDate.getTime() / (5 * 60_000));
+    const runRadar = tick5 % 3 === 0;
+    const runOpenConnect = tick5 % 3 === 1;
+    const runRetention = nowDate.getUTCHours() === 17 && nowDate.getUTCMinutes() < 5; // 03:00 AEST daily
     ctx.waitUntil(
       (async () => {
         await Promise.all([
@@ -437,6 +593,11 @@ export default {
         ]);
         if (runRadar) {
           await runUsenetDiscoveryRadar(config, env.ADDON_PREFS, { maxQueues: 1 });
+        } else if (runOpenConnect) {
+          await runOpenConnectPrewarm(config, env.ADDON_PREFS, { maxUpgrades: 1 });
+        }
+        if (runRetention) {
+          await runDailyCloudRetention(config, env.ADDON_PREFS);
         }
       })()
     );

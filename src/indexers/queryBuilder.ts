@@ -64,9 +64,15 @@ const STUDIO_ABBREVIATIONS: Record<string, string[]> = {
   momsteachsex: ['mts'],
   privatesociety: ['prvs'],
   pornmegaload: ['pml'],
-  maturenl: ['mnl'],
+  maturenl: ['mnl', 'mature.nl'],
   maturexxx: ['mxxx'],
   adultprime: ['ap'],
+  score: ['scoreland', 'thescoregroup'],
+  scoreland: ['score', 'thescoregroup'],
+  thescoregroup: ['score', 'scoreland', '50plusmilfs', '60plusmilfs'],
+  olderwomanfun: ['olderwomen', 'owf'],
+  olderwomen: ['olderwomanfun', 'owf'],
+  avalon: ['avalonvideo'],
 };
 
 const GENERIC_RELEASE_PREFIXES = new Set([
@@ -809,6 +815,15 @@ export function scoreCandidate(
       );
 
     if (baseRatio < 0.8 || (baseWords.length <= 3 && !hasConsecutiveBase)) {
+      // Allow strict cast-anchored niche archive movies (e.g. older Avalon/Score uploads listing cast instead of full DVD title)
+      const castTargetYear =
+        item.date && item.date.length >= 4 ? Number.parseInt(item.date.slice(0, 4), 10) : NaN;
+      const castRelYears = extractReleaseYears(releaseTitle);
+      const castYearWithin1 =
+        !Number.isNaN(castTargetYear) && castRelYears.some((y) => Math.abs(y - castTargetYear) <= 1);
+      if (studioMatched && femaleFullHits >= 2 && castYearWithin1) {
+        return 76;
+      }
       return Math.min(score, 15);
     }
 

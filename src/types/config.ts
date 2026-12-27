@@ -52,6 +52,7 @@ export interface UserConfig {
   enableEasynews: boolean;
   enableProwlarr: boolean;
   enableStashFallback: boolean;
+  netflixCleanMode?: boolean;
   maxSizeGb?: number;
   minResolution?: '720p' | '1080p' | '2160p' | 'any';
   // Optional per-URL overrides (when not using Worker secrets)
@@ -104,6 +105,7 @@ export interface ResolvedConfig {
   enableEasynews: boolean;
   enableProwlarr: boolean;
   enableStashFallback: boolean;
+  netflixCleanMode: boolean;
   maxSizeGb?: number;
   minResolution: '720p' | '1080p' | '2160p' | 'any';
 }

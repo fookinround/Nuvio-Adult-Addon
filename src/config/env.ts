@@ -20,6 +20,7 @@ const userConfigSchema = z.object({
   enableEasynews: z.boolean().optional(),
   enableProwlarr: z.boolean().optional(),
   enableStashFallback: z.boolean().optional(),
+  netflixCleanMode: z.boolean().optional(),
   maxSizeGb: z.number().positive().max(200).optional(),
   minResolution: z.enum(['720p', '1080p', '2160p', 'any']).optional(),
   tpdbApiKey: z.string().optional(),
@@ -161,6 +162,7 @@ export function resolveConfig(env: Env, userConfig: Partial<UserConfig>): Resolv
     enableEasynews: userConfig.enableEasynews ?? true,
     enableProwlarr: userConfig.enableProwlarr ?? true,
     enableStashFallback: userConfig.enableStashFallback ?? true,
+    netflixCleanMode: userConfig.netflixCleanMode ?? true,
     maxSizeGb: userConfig.maxSizeGb,
     minResolution: userConfig.minResolution ?? 'any',
   };

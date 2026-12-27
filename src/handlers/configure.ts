@@ -193,6 +193,7 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
         <label class="check"><input type="checkbox" id="enableRealDebrid" checked /> Enable Real-Debrid (Torrents)</label>
         <label class="check"><input type="checkbox" id="enableProwlarr" checked /> Enable Prowlarr</label>
         <label class="check"><input type="checkbox" id="enableStashFallback" checked /> Enable StashDB Fallback</label>
+        <label class="check"><input type="checkbox" id="netflixCleanMode" checked /> Netflix Clean Mode (3–5 curated streams + Auto-Play)</label>
       </div>
     </div>
 
@@ -283,6 +284,7 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
         enableRealDebrid: document.getElementById('enableRealDebrid').checked,
         enableProwlarr: document.getElementById('enableProwlarr').checked,
         enableStashFallback: document.getElementById('enableStashFallback').checked,
+        netflixCleanMode: document.getElementById('netflixCleanMode').checked,
         minResolution: document.getElementById('minResolution').value,
       };
       const maxSize = Number(document.getElementById('maxSizeGb').value);

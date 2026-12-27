@@ -54,11 +54,60 @@ export async function handleMeta(
     };
   }
 
-  const metadata = new MetadataService(config);
-  const meta = await metadata.getMetaDetail(id);
-
   const isPerformer = id.includes(':performer:');
   const isSite = id.includes(':site:');
+
+  // KV-first fast path (< 30ms) for scenes & movies already verified in our library
+  if (kv && !isPerformer && !isSite) {
+    if (id.includes(':scene:')) {
+      const sceneLib = await loadVerifiedLibrary(kv);
+      const foundScene = sceneLib.scenes.find((s) => s.id === id);
+      if (foundScene) {
+        const p = foundScene.preview;
+        const releaseDate = foundScene.date ? `${foundScene.date}T00:00:00.000Z` : undefined;
+        return {
+          meta: {
+            ...p,
+            type: 'series',
+            posterShape: 'landscape',
+            released: releaseDate,
+            cast: foundScene.performerNames?.length ? foundScene.performerNames : undefined,
+            director: foundScene.studioName ? [foundScene.studioName] : undefined,
+            videos: [
+              {
+                id: foundScene.id,
+                title: `Play Scene — ${p.name}`,
+                season: 1,
+                episode: 1,
+                released: releaseDate,
+                thumbnail: p.poster || p.background,
+                overview: p.description,
+              },
+            ],
+          },
+        };
+      }
+    } else if (id.includes(':movie:')) {
+      const moviesLib = await loadVerifiedMovies(kv);
+      const foundMovie = moviesLib.movies.find((m) => m.id === id);
+      if (foundMovie) {
+        const p = foundMovie.preview;
+        const releaseDate = foundMovie.date ? `${foundMovie.date}T00:00:00.000Z` : undefined;
+        return {
+          meta: {
+            ...p,
+            type: 'movie',
+            posterShape: 'poster',
+            released: releaseDate,
+            director: foundMovie.studioName ? [foundMovie.studioName] : undefined,
+          },
+        };
+      }
+    }
+  }
+
+  const metadata = new MetadataService(config);
+  const meta = await metadata.getMetaDetail(id);
 
   if (meta && kv && (isPerformer || isSite)) {
     const [sceneLib, moviesLib] = await Promise.all([
