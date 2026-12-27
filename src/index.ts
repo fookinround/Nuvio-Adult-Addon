@@ -364,8 +364,8 @@ app.get('/:config/admin/tpdb-lookup', async (c) => {
 app.post('/:config/admin/revalidate-scenes', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const maxParam = Number.parseInt(c.req.query('max') || '8', 10);
-  const maxChecks = Number.isFinite(maxParam) ? Math.min(16, Math.max(1, maxParam)) : 8;
+  const maxParam = Number.parseInt(c.req.query('max') || '4', 10);
+  const maxChecks = Number.isFinite(maxParam) ? Math.min(6, Math.max(1, maxParam)) : 4;
   const res = await revalidateLegacyScenes(auth.config, c.env.ADDON_PREFS, maxChecks);
   return c.json({ ok: true, ...res });
 });
@@ -373,8 +373,8 @@ app.post('/:config/admin/revalidate-scenes', async (c) => {
 app.post('/:config/admin/revalidate-movies', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const maxParam = Number.parseInt(c.req.query('max') || '8', 10);
-  const maxChecks = Number.isFinite(maxParam) ? Math.min(16, Math.max(1, maxParam)) : 8;
+  const maxParam = Number.parseInt(c.req.query('max') || '4', 10);
+  const maxChecks = Number.isFinite(maxParam) ? Math.min(6, Math.max(1, maxParam)) : 4;
   const res = await revalidateLegacyMovies(auth.config, c.env.ADDON_PREFS, maxChecks);
   return c.json({ ok: true, ...res });
 });
@@ -388,8 +388,6 @@ export default {
       Promise.all([
         runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 12 }),
         runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 14 }),
-        revalidateLegacyScenes(config, env.ADDON_PREFS, 4),
-        revalidateLegacyMovies(config, env.ADDON_PREFS, 4),
       ])
     );
   },

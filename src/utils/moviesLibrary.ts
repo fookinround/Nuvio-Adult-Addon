@@ -1005,6 +1005,24 @@ export async function runMovieHarvest(
   };
 }
 
+export async function evictDeadMovieFromKv(
+  kv: KVNamespace | undefined,
+  movieId: string
+): Promise<void> {
+  if (!kv || !movieId) return;
+  try {
+    const lib = await loadVerifiedMovies(kv);
+    const before = lib.movies.length;
+    const next = lib.movies.filter((m) => m.id !== movieId);
+    if (next.length === before) return;
+    lib.movies = next;
+    lib.rejectedIds[movieId] = Date.now();
+    await saveVerifiedMovies(kv, lib);
+  } catch {
+    // Non-fatal
+  }
+}
+
 export interface MovieRevalidateResult {
   checked: number;
   kept: number;
@@ -1014,13 +1032,13 @@ export interface MovieRevalidateResult {
 }
 
 /**
- * Re-verifies legacy KV movies (matchVersion !== 2) under strict matching rules.
- * Keeps valid movies (stamping matchVersion = 2) and evicts confirmed false positives.
+ * Re-verifies legacy KV movies (matchVersion !== 2) under strict matching rules in gentle chunks of 2.
+ * Keeps valid movies (stamping matchVersion = 2) and only evicts clean non-error misses.
  */
 export async function revalidateLegacyMovies(
   config: ResolvedConfig,
   kv: KVNamespace | undefined,
-  maxChecks = 8
+  maxChecks = 4
 ): Promise<MovieRevalidateResult> {
   const lib = await loadVerifiedMovies(kv);
   const legacy = lib.movies.filter((m) => m.matchVersion !== CURRENT_MOVIE_MATCH_VERSION);
@@ -1064,86 +1082,105 @@ export async function revalidateLegacyMovies(
   const keptIds = new Map<string, 'easynews' | 'torbox'>();
   const evictedIds = new Set<string>();
 
-  await Promise.all(
-    batch.map(async (rec) => {
-      const rawId = rec.id.split(':').slice(2).join(':');
-      if (!rawId) return;
-      const item = await tpdb.getMovie(rawId).catch(() => null);
-      if (!item) return; // Upstream failure: skip instead of evicting
-      const { wave1, wave2 } = buildSearchQueryWaves(item);
-      const queries = [...wave1, ...wave2].slice(0, 2);
-      if (queries.length === 0) return;
+  for (let i = 0; i < batch.length; i += 2) {
+    const chunk = batch.slice(i, i + 2);
+    await Promise.all(
+      chunk.map(async (rec) => {
+        const rawId = rec.id.split(':').slice(2).join(':');
+        if (!rawId) return;
+        const item = await tpdb.getMovie(rawId).catch(() => null);
+        if (!item) return; // Upstream failure: skip instead of evicting
+        const { wave1, wave2 } = buildSearchQueryWaves(item);
+        const queries = [...wave1, ...wave2].slice(0, 2);
+        if (queries.length === 0) return;
 
-      let timedOut = false;
-      if (useEasynews) {
-        for (const q of queries) {
-          const t0 = Date.now();
-          const hits = await searchEasynews({
-            username: config.easynewsUsername,
-            password: config.easynewsPassword,
-            query: q,
-            mediaItem: item,
-            timeoutMs: 4200,
-          }).catch(() => {
-            timedOut = true;
-            return [];
-          });
-          if (hits.some(isFullMovieCandidate)) {
-            keptIds.set(rec.id, 'easynews');
-            return;
-          }
-          if (Date.now() - t0 >= 4050) {
-            timedOut = true;
-            break;
-          }
-        }
-      }
-
-      if (useTorbox) {
-        const [knaben, apibay, ...nzbLists] = await Promise.all([
-          searchKnaben(queries[0], item, 4000).catch(() => {
-            timedOut = true;
-            return [];
-          }),
-          searchApibay(queries[0], item, 4000).catch(() => {
-            timedOut = true;
-            return [];
-          }),
-          ...newznabIndexers.map((idx) => searchNewznab(idx, queries[0], item).catch(() => [])),
-        ]);
-        const validTorrents = [...knaben, ...apibay].filter(
-          (h) => isFullMovieCandidate(h) && Boolean(h.infoHash)
-        );
-        const validNzbs = nzbLists.flat().filter((h) => isFullMovieCandidate(h) && Boolean(h.cacheHash));
-        const tHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
-        const uHashes = validNzbs.map((h) => h.cacheHash!.toLowerCase());
-        if (tHashes.length > 0 || uHashes.length > 0) {
-          const [cT, cU] = await Promise.all([
-            tHashes.length > 0
-              ? torbox.checkTorrentCached(tHashes).catch(() => {
-                  timedOut = true;
-                  return new Set<string>();
-                })
-              : Promise.resolve(new Set<string>()),
-            uHashes.length > 0
-              ? torbox.checkUsenetCached(uHashes).catch(() => {
-                  timedOut = true;
-                  return new Set<string>();
-                })
-              : Promise.resolve(new Set<string>()),
-          ]);
-          if (tHashes.some((h) => cT.has(h)) || uHashes.some((h) => cU.has(h))) {
-            keptIds.set(rec.id, 'torbox');
-            return;
+        let hadError = false;
+        if (useEasynews) {
+          for (const q of queries) {
+            const t0 = Date.now();
+            const hits = await searchEasynews({
+              username: config.easynewsUsername,
+              password: config.easynewsPassword,
+              query: q,
+              mediaItem: item,
+              timeoutMs: 4200,
+            }).catch(() => {
+              hadError = true;
+              return [];
+            });
+            if (hits.some(isFullMovieCandidate)) {
+              keptIds.set(rec.id, 'easynews');
+              return;
+            }
+            if (Date.now() - t0 >= 4000) {
+              hadError = true;
+              break;
+            }
           }
         }
-      }
 
-      if (!timedOut) {
-        evictedIds.add(rec.id);
-      }
-    })
-  );
+        if (useTorbox) {
+          const batchRes = await Promise.all(
+            queries.flatMap((q) => [
+              searchKnaben(q, item, 4000).catch(() => {
+                hadError = true;
+                return [];
+              }),
+              searchApibay(q, item, 4000).catch(() => {
+                hadError = true;
+                return [];
+              }),
+              ...newznabIndexers.map((idx) =>
+                searchNewznab(idx, q, item).catch(() => {
+                  hadError = true;
+                  return [];
+                })
+              ),
+            ])
+          );
+          const allHits = batchRes.flat();
+          const tHashes = Array.from(
+            new Set(
+              allHits
+                .filter((h) => h.protocol === 'torrent' && isFullMovieCandidate(h) && Boolean(h.infoHash))
+                .map((h) => h.infoHash!.toLowerCase())
+            )
+          );
+          const uHashes = Array.from(
+            new Set(
+              allHits
+                .filter((h) => h.protocol === 'usenet' && isFullMovieCandidate(h) && Boolean(h.cacheHash))
+                .map((h) => h.cacheHash!.toLowerCase())
+            )
+          );
+          if (tHashes.length > 0 || uHashes.length > 0) {
+            const [cT, cU] = await Promise.all([
+              tHashes.length > 0
+                ? torbox.checkTorrentCached(tHashes).catch(() => {
+                    hadError = true;
+                    return new Set<string>();
+                  })
+                : Promise.resolve(new Set<string>()),
+              uHashes.length > 0
+                ? torbox.checkUsenetCached(uHashes).catch(() => {
+                    hadError = true;
+                    return new Set<string>();
+                  })
+                : Promise.resolve(new Set<string>()),
+            ]);
+            if (tHashes.some((h) => cT.has(h)) || uHashes.some((h) => cU.has(h))) {
+              keptIds.set(rec.id, 'torbox');
+              return;
+            }
+          }
+        }
+
+        if (!hadError) {
+          evictedIds.add(rec.id);
+        }
+      })
+    );
+  }
 
   let kept = 0;
   let evicted = 0;

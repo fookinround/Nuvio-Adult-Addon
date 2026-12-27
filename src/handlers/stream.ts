@@ -23,6 +23,8 @@ import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { Stream } from '../types/stremio';
 import { signPayload } from '../utils/crypto';
+import { evictDeadSceneFromKv } from '../utils/library';
+import { evictDeadMovieFromKv } from '../utils/moviesLibrary';
 import { preResolveTorboxStream } from './resolve';
 
 export interface ResolveTokenPayload {
@@ -316,6 +318,7 @@ export async function handleStream(
 
   // Check local PoP Edge Cache (already includes TorBox checkCached status + matchHint!)
   let cachedEntry: EdgeSearchCacheEntry | null = await readEdgeSearchCache(id);
+  const didFreshSearch = !cachedEntry;
 
   if (!cachedEntry) {
     const metadata = new MetadataService(config);
@@ -337,6 +340,10 @@ export async function handleStream(
   const allResults = cachedEntry?.results || [];
   const matchHint = cachedEntry?.matchHint || '';
   if (allResults.length === 0) {
+    if (didFreshSearch && extra?.kv && extra?.waitUntil) {
+      if (id.includes(':scene:')) extra.waitUntil(evictDeadSceneFromKv(extra.kv, id));
+      else if (id.includes(':movie:')) extra.waitUntil(evictDeadMovieFromKv(extra.kv, id));
+    }
     return { streams: [] };
   }
 
@@ -366,11 +373,21 @@ export async function handleStream(
     effectiveResults = nonComp;
   }
 
-  // Relative quality pruning: when an exact 80+ match exists, drop far weaker guesses
-  const bestScore = effectiveResults.reduce((max, r) => (r.matchScore > max ? r.matchScore : max), 0);
-  if (bestScore >= 80) {
-    const relFloor = Math.max(minScore, bestScore - 25);
-    effectiveResults = effectiveResults.filter((r) => r.matchScore >= relFloor);
+  // Exact-vs-Match pruning: if at least one Exact instant (TorBox cached or Easynews) stream exists,
+  // drop weaker dateless ✓ Match guesses completely
+  const hasExactInstant = effectiveResults.some(
+    (r) =>
+      r.matchScore >= EXACT_MATCH_SCORE &&
+      (r.protocol === 'easynews' || Boolean(r.cached))
+  );
+  if (hasExactInstant) {
+    effectiveResults = effectiveResults.filter((r) => r.matchScore >= EXACT_MATCH_SCORE);
+  } else {
+    const bestScore = effectiveResults.reduce((max, r) => (r.matchScore > max ? r.matchScore : max), 0);
+    if (bestScore >= 80) {
+      const relFloor = Math.max(minScore, bestScore - 25);
+      effectiveResults = effectiveResults.filter((r) => r.matchScore >= relFloor);
+    }
   }
 
   const ranked = rankAndFilterResults(effectiveResults, config);
@@ -523,6 +540,18 @@ export async function handleStream(
         extra.userIp
       )
     );
+  }
+
+  // Self-heal dead legacy cards: if a fresh full search finds 0 strict TorBox/Easynews instant streams,
+  // quietly remove the dead card from KV so it stops appearing in Home rows.
+  const strictInstantCount =
+    exactTorbox.length + goodTorbox.length + exactEasynews.length + goodEasynews.length;
+  if (didFreshSearch && strictInstantCount === 0 && extra?.kv && extra?.waitUntil) {
+    if (id.includes(':scene:')) {
+      extra.waitUntil(evictDeadSceneFromKv(extra.kv, id));
+    } else if (id.includes(':movie:')) {
+      extra.waitUntil(evictDeadMovieFromKv(extra.kv, id));
+    }
   }
 
   if (instantStreams.length > 0 || isFullMovie) {

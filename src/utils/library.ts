@@ -3,7 +3,7 @@ import { isDownloadReady, TorBoxClient, type TorBoxDownloadItem } from '../debri
 import { searchEasynews } from '../indexers/easynews';
 import { searchNewznab, type NewznabIndexerConfig } from '../indexers/newznab';
 import { buildSearchQueryWaves, MIN_SCENE_MATCH_SCORE } from '../indexers/queryBuilder';
-import { searchKnaben } from '../indexers/torrents';
+import { searchApibay, searchKnaben } from '../indexers/torrents';
 import { hasBlockedYouthTag, hasStrictAllowedTag, isAllowedMediaItem, isFemaleGender } from '../providers/filters';
 import {
   buildAddonId,
@@ -1465,6 +1465,24 @@ export async function runBackgroundHarvest(
   };
 }
 
+export async function evictDeadSceneFromKv(
+  kv: KVNamespace | undefined,
+  sceneId: string
+): Promise<void> {
+  if (!kv || !sceneId) return;
+  try {
+    const library = await loadVerifiedLibrary(kv);
+    const before = library.scenes.length;
+    const next = library.scenes.filter((s) => s.id !== sceneId);
+    if (next.length === before) return;
+    library.scenes = next;
+    library.rejectedIds[sceneId] = Date.now();
+    await saveVerifiedLibrary(kv, library);
+  } catch {
+    // Non-fatal
+  }
+}
+
 export interface RevalidateResult {
   checked: number;
   kept: number;
@@ -1474,13 +1492,13 @@ export interface RevalidateResult {
 }
 
 /**
- * Re-verifies legacy KV scenes (matchVersion !== 2) under strict matching rules.
- * Keeps valid scenes (stamping matchVersion = 2) and evicts confirmed false positives.
+ * Re-verifies legacy KV scenes (matchVersion !== 2) under strict matching rules in gentle chunks of 2.
+ * Keeps valid scenes (stamping matchVersion = 2) and only evicts clean non-error misses.
  */
 export async function revalidateLegacyScenes(
   config: ResolvedConfig,
   kv: KVNamespace | undefined,
-  maxChecks = 8
+  maxChecks = 4
 ): Promise<RevalidateResult> {
   const library = await loadVerifiedLibrary(kv);
   const legacy = library.scenes.filter((s) => s.matchVersion !== CURRENT_MATCH_VERSION);
@@ -1506,64 +1524,81 @@ export async function revalidateLegacyScenes(
   const keptIds = new Map<string, 'easynews' | 'torbox'>();
   const evictedIds = new Set<string>();
 
-  await Promise.all(
-    batch.map(async (rec) => {
-      const item = await metadata.getMediaItem(rec.id).catch(() => null);
-      if (!item) return; // Upstream fetch issue: leave untouched for retry
-      const { wave1, wave2 } = buildSearchQueryWaves(item);
-      const queries = [...wave1, ...wave2].slice(0, 3);
-      if (queries.length === 0) return;
+  for (let i = 0; i < batch.length; i += 2) {
+    const chunk = batch.slice(i, i + 2);
+    await Promise.all(
+      chunk.map(async (rec) => {
+        const item = await metadata.getMediaItem(rec.id).catch(() => null);
+        if (!item) return; // Upstream fetch issue: leave untouched for retry
+        const { wave1, wave2 } = buildSearchQueryWaves(item);
+        const queries = [...wave1, ...wave2].slice(0, 3);
+        if (queries.length === 0) return;
 
-      let timedOut = false;
-      if (useEasynews) {
-        for (const q of queries.slice(0, 2)) {
-          const t0 = Date.now();
-          const hits = await searchEasynews({
-            username: config.easynewsUsername,
-            password: config.easynewsPassword,
-            query: q,
-            mediaItem: item,
-            timeoutMs: 4000,
-          }).catch(() => {
-            timedOut = true;
-            return [];
-          });
-          if (hits.some((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation)) {
-            keptIds.set(rec.id, 'easynews');
-            return;
-          }
-          if (Date.now() - t0 >= 3850) {
-            timedOut = true;
-            break;
-          }
-        }
-      }
-
-      if (useTorbox) {
-        const knabenHits = await searchKnaben(queries[0], item, 4000).catch(() => {
-          timedOut = true;
-          return [];
-        });
-        const validHashes = knabenHits
-          .filter((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation && h.infoHash)
-          .map((h) => h.infoHash!.toLowerCase());
-        if (validHashes.length > 0) {
-          const cached = await torbox.checkTorrentCached(validHashes).catch(() => {
-            timedOut = true;
-            return new Set<string>();
-          });
-          if (validHashes.some((h) => cached.has(h))) {
-            keptIds.set(rec.id, 'torbox');
-            return;
+        let hadError = false;
+        if (useEasynews) {
+          for (const q of queries) {
+            const t0 = Date.now();
+            const hits = await searchEasynews({
+              username: config.easynewsUsername,
+              password: config.easynewsPassword,
+              query: q,
+              mediaItem: item,
+              timeoutMs: 4200,
+            }).catch(() => {
+              hadError = true;
+              return [];
+            });
+            if (hits.some((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation)) {
+              keptIds.set(rec.id, 'easynews');
+              return;
+            }
+            if (Date.now() - t0 >= 4000) {
+              hadError = true;
+              break;
+            }
           }
         }
-      }
 
-      if (!timedOut) {
-        evictedIds.add(rec.id);
-      }
-    })
-  );
+        if (useTorbox) {
+          const torQueries = queries.slice(0, 2);
+          const torBatches = await Promise.all(
+            torQueries.flatMap((q) => [
+              searchKnaben(q, item, 4000).catch(() => {
+                hadError = true;
+                return [];
+              }),
+              searchApibay(q, item, 4000).catch(() => {
+                hadError = true;
+                return [];
+              }),
+            ])
+          );
+          const validHashes = Array.from(
+            new Set(
+              torBatches
+                .flat()
+                .filter((h) => h.matchScore >= MIN_SCENE_MATCH_SCORE && !h.isCompilation && h.infoHash)
+                .map((h) => h.infoHash!.toLowerCase())
+            )
+          );
+          if (validHashes.length > 0) {
+            const cached = await torbox.checkTorrentCached(validHashes).catch(() => {
+              hadError = true;
+              return new Set<string>();
+            });
+            if (validHashes.some((h) => cached.has(h))) {
+              keptIds.set(rec.id, 'torbox');
+              return;
+            }
+          }
+        }
+
+        if (!hadError) {
+          evictedIds.add(rec.id);
+        }
+      })
+    );
+  }
 
   let kept = 0;
   let evicted = 0;
