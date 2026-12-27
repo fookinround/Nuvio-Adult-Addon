@@ -259,4 +259,65 @@ describe('Personal Netflix v3.0', () => {
     expect(json.ok).toBe(true);
     expect(json.version).toBe('3.0.0');
   });
+
+  it('uses forgiving raw Newznab search in dashboard (keeps all volumes, date-stamped scenes, acronyms, and marks inCloud)', async () => {
+    const { expandDashboardSearchQueries, searchNewznabForDashboard } = await import(
+      '../src/handlers/dashboard'
+    );
+    expect(expandDashboardSearchQueries('MatureNL Nina')).toEqual(['MatureNL Nina', 'Mature NL Nina']);
+    expect(expandDashboardSearchQueries('M.I.L.F. Jugs 8')).toEqual(['MILF Jugs 8', 'MILF Jugs 08']);
+
+    const cfg = resolveConfig(
+      {
+        NZBFINDER_URL: 'https://nzbfinder.test/api',
+        NZBFINDER_API_KEY: 'nf-key',
+        TORBOX_API_KEY: 'tb-key',
+      },
+      {}
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/usenet/mylist')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: [
+              {
+                id: 1,
+                name: 'MILF.Jugs.08.2024.XXX.1080p.MP4',
+                download_finished: true,
+                files: [{ id: 10, name: 'main.mp4', size: 2_000_000_000 }],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/torrents/mylist')) {
+        return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+      }
+      return new Response(
+        `<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+          <item><title>MILF.Jugs.02.2020.XXX.1080p.MP4</title><link>https://nf/2.nzb</link><newznab:attr name="size" value="2147483648"/></item>
+          <item><title>MILF.Jugs.08.2024.XXX.1080p.MP4</title><link>https://nf/8.nzb</link><newznab:attr name="size" value="2247483648"/></item>
+          <item><title>MILF.Jugs.14.2025.XXX.2160p.MP4</title><link>https://nf/14.nzb</link><newznab:attr name="size" value="4147483648"/></item>
+          <item><title>MatureNL.25.05.17.Nina.Hartley.XXX.1080p.MP4</title><link>https://nf/mnl.nzb</link><newznab:attr name="size" value="1800000000"/></item>
+          <item><title>MILF.Jugs.VR.180.Oculus.2024</title><link>https://nf/vr.nzb</link><newznab:attr name="size" value="5000000000"/></item>
+        </channel></rss>`,
+        { status: 200 }
+      );
+    });
+
+    const vols = await searchNewznabForDashboard(cfg, 'MILF Jugs');
+    expect(vols.map((r) => r.title)).toContain('MILF.Jugs.02.2020.XXX.1080p.MP4');
+    expect(vols.map((r) => r.title)).toContain('MILF.Jugs.08.2024.XXX.1080p.MP4');
+    expect(vols.map((r) => r.title)).toContain('MILF.Jugs.14.2025.XXX.2160p.MP4');
+    expect(vols.some((r) => r.title.includes('VR.180'))).toBe(false);
+    expect(vols.find((r) => r.title.includes('08'))?.inCloud).toBe(true);
+
+    const scenes = await searchNewznabForDashboard(cfg, 'MatureNL Nina');
+    expect(scenes.map((r) => r.title)).toContain('MatureNL.25.05.17.Nina.Hartley.XXX.1080p.MP4');
+    expect(scenes[0].isScene).toBe(true);
+  });
 });

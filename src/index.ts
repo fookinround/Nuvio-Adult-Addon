@@ -549,13 +549,23 @@ app.get('/:config/api/search', async (c) => {
 app.post('/:config/api/precache', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
-  const body = (await c.req.json().catch(() => ({}))) as { url?: string; title?: string };
-  if (!body.url) return c.json({ ok: false, error: 'Missing NZB url' }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    protocol?: 'usenet' | 'torrent';
+    url?: string;
+    magnet?: string;
+    title?: string;
+  };
   const torbox = new TorBoxClient(auth.config.torboxBaseUrl, auth.config.torboxApiKey);
   if (!torbox.isConfigured) return c.json({ ok: false, error: 'TorBox not configured' }, 503);
   try {
+    if (body.protocol === 'torrent' || (!body.url && body.magnet)) {
+      if (!body.magnet) return c.json({ ok: false, error: 'Missing magnet link' }, 400);
+      const torboxId = await torbox.createTorrent(body.magnet);
+      return c.json({ ok: true, protocol: 'torrent', torboxId });
+    }
+    if (!body.url) return c.json({ ok: false, error: 'Missing NZB url' }, 400);
     const torboxId = await torbox.createUsenetDownload(body.url, body.title);
-    return c.json({ ok: true, torboxId });
+    return c.json({ ok: true, protocol: 'usenet', torboxId });
   } catch (err) {
     return c.json({ ok: false, error: err instanceof Error ? err.message : 'Queue failed' }, 502);
   }
