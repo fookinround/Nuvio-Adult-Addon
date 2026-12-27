@@ -1,6 +1,6 @@
 export type MediaKind = 'scene' | 'movie' | 'jav' | 'performer' | 'site';
 
-export type MetadataSource = 'tpdb' | 'stash' | 'tmdb' | 'nzb';
+export type MetadataSource = 'tpdb' | 'stash' | 'tmdb' | 'nzb' | 'tb';
 
 export interface NormalizedPerformer {
   id: string;
@@ -63,4 +63,6 @@ export interface IndexerResult {
   matchScore: number;
   cached?: boolean;
   cacheHash?: string;
+  torboxId?: number;
+  fromMyCloud?: boolean;
 }

@@ -1,3 +1,4 @@
+import { XMLParser } from 'fast-xml-parser';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import { getMinMatchScore, parseReleaseInfo, scoreCandidate } from './queryBuilder';
 
@@ -20,6 +21,28 @@ interface KnabenHit {
   date?: string;
 }
 
+interface TorrentsCsvItem {
+  infohash?: string;
+  name?: string;
+  size_bytes?: number;
+  seeders?: number;
+  created_unix?: number;
+}
+
+interface SukebeiRssItem {
+  title?: string;
+  pubDate?: string;
+  'nyaa:infoHash'?: string;
+  'nyaa:seeders'?: string | number;
+  'nyaa:size'?: string;
+}
+
+const xmlParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  parseTagValue: false,
+});
+
 const DEFAULT_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.stealth.si:80/announce',
@@ -37,6 +60,27 @@ function normalizeTorrentQuery(query: string): string {
     .replace(/[.:_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function parseHumanSizeToBytes(sizeStr?: string): number {
+  if (!sizeStr) return 0;
+  const m = sizeStr.trim().match(/^([\d.,]+)\s*(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)$/i);
+  if (!m) return 0;
+  const val = Number.parseFloat(m[1].replace(/,/g, ''));
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const unit = m[2].toLowerCase();
+  const mult: Record<string, number> = {
+    b: 1,
+    kb: 1000,
+    mb: 1000 ** 2,
+    gb: 1000 ** 3,
+    tb: 1000 ** 4,
+    kib: 1024,
+    mib: 1024 ** 2,
+    gib: 1024 ** 3,
+    tib: 1024 ** 4,
+  };
+  return Math.round(val * (mult[unit] || 1));
 }
 
 export async function searchApibay(
@@ -119,12 +163,13 @@ export async function searchKnaben(
 
   const releaseMs = mediaItem.date ? Date.parse(`${mediaItem.date.slice(0, 10)}T00:00:00Z`) : NaN;
   const isArchiveScene = !Number.isNaN(releaseMs) && Date.now() - releaseMs > 365 * 24 * 60 * 60 * 1000;
+  const isMovie = mediaItem.kind === 'movie';
 
   try {
     const body: Record<string, unknown> = {
       query: cleanQ,
       size: 60,
-      categories: [5000000], // XXX
+      categories: isMovie ? [5000000, 2000000] : [5000000],
       hide_unsafe: false,
     };
     if (!isArchiveScene) {
@@ -156,7 +201,7 @@ export async function searchKnaben(
       const info = parseReleaseInfo(title);
       if (info.isJunk) continue;
 
-      const matchScore = scoreCandidate(title, mediaItem);
+      const matchScore = scoreCandidate(title, mediaItem, isMovie ? { requireAdultContext: true } : undefined);
       if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       const origin = hit.cachedOrigin
@@ -266,69 +311,54 @@ export async function searchSolidtorrents(
 }
 
 /**
- * Searches BitSearch public DHT torrent index (strong coverage for niche/indie adult packs & clips).
+ * Searches Torrents-CSV open JSON index (not XXX-scoped, so requireAdultContext is ALWAYS enforced).
  */
-export async function searchBitsearch(
+export async function searchTorrentsCsv(
   query: string,
   mediaItem: NormalizedMediaItem,
-  timeoutMs = 5500
+  timeoutMs = 4500
 ): Promise<IndexerResult[]> {
   const cleanQ = normalizeTorrentQuery(query);
   if (cleanQ.length < 3) return [];
 
-  const url = new URL('https://bitsearch.to/search');
+  const url = new URL('https://torrents-csv.com/service/search');
   url.searchParams.set('q', cleanQ);
+  url.searchParams.set('size', '25');
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; NuvioAdultAddon/1.0)',
-        Accept: 'text/html',
-      },
+      headers: { 'User-Agent': 'NuvioAdultAddon/1.0', Accept: 'application/json' },
       signal: controller.signal,
     });
     if (!res.ok) return [];
 
-    const html = await res.text();
-    const magnetRegex = /magnet:\?xt=urn:btih:([a-fA-F0-9]{40})[^"'\s<>]*/g;
-    const seen = new Set<string>();
+    const data = (await res.json()) as { torrents?: TorrentsCsvItem[] };
+    if (!Array.isArray(data.torrents)) return [];
+
     const results: IndexerResult[] = [];
-
-    let match: RegExpExecArray | null;
-    while ((match = magnetRegex.exec(html)) !== null) {
-      const fullMagnet = match[0].replace(/&amp;/g, '&');
-      const infoHash = match[1].toLowerCase();
-      if (seen.has(infoHash)) continue;
-      seen.add(infoHash);
-
-      const dnMatch = fullMagnet.match(/[?&]dn=([^&]+)/);
-      let title = '';
-      if (dnMatch) {
-        try {
-          title = decodeURIComponent(dnMatch[1].replace(/\+/g, ' ')).trim();
-        } catch {
-          title = dnMatch[1];
-        }
-      }
-      if (!title) continue;
+    for (const item of data.torrents) {
+      const title = item.name?.trim();
+      const infoHash = item.infohash?.trim().toLowerCase();
+      if (!title || !infoHash || infoHash.length < 32) continue;
 
       const info = parseReleaseInfo(title);
       if (info.isJunk) continue;
 
-      const matchScore = scoreCandidate(title, mediaItem);
+      const matchScore = scoreCandidate(title, mediaItem, { requireAdultContext: true });
       if (matchScore < getMinMatchScore(mediaItem)) continue;
 
       results.push({
         title,
         protocol: 'torrent',
-        indexer: 'BitSearch',
+        indexer: 'TorrentsCSV',
         infoHash,
         magnetUrl: buildMagnet(infoHash, title),
-        sizeBytes: 0,
-        seeders: 1,
+        sizeBytes: item.size_bytes ?? 0,
+        pubDate: item.created_unix ? new Date(item.created_unix * 1000).toISOString() : undefined,
+        seeders: item.seeders ?? 0,
         resolution: info.resolution,
         codec: info.codec,
         container: info.container,
@@ -338,8 +368,90 @@ export async function searchBitsearch(
         cacheHash: infoHash,
       });
     }
-
     return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function parseSukebeiRssXml(xml: string, mediaItem: NormalizedMediaItem): IndexerResult[] {
+  const parsed = xmlParser.parse(xml) as {
+    rss?: { channel?: { item?: SukebeiRssItem | SukebeiRssItem[] } };
+  };
+  const rawItems = parsed?.rss?.channel?.item;
+  if (!rawItems) return [];
+
+  const items = Array.isArray(rawItems) ? rawItems : [rawItems];
+  const results: IndexerResult[] = [];
+
+  for (const item of items) {
+    const title = item.title?.trim();
+    const infoHash = item['nyaa:infoHash']?.trim().toLowerCase();
+    if (!title || !infoHash || infoHash.length < 32) continue;
+
+    const info = parseReleaseInfo(title);
+    if (info.isJunk) continue;
+
+    const matchScore = scoreCandidate(title, mediaItem);
+    if (matchScore < getMinMatchScore(mediaItem)) continue;
+
+    const sizeBytes = parseHumanSizeToBytes(item['nyaa:size']);
+    const seeders = Number.parseInt(String(item['nyaa:seeders'] ?? '0'), 10) || 0;
+
+    results.push({
+      title,
+      protocol: 'torrent',
+      indexer: 'Sukebei',
+      infoHash,
+      magnetUrl: buildMagnet(infoHash, title),
+      sizeBytes,
+      pubDate: item.pubDate,
+      seeders,
+      resolution: info.resolution,
+      codec: info.codec,
+      container: info.container,
+      isCompilation: info.isCompilation,
+      isSplitScenes: info.isSplitScenes,
+      matchScore,
+      cacheHash: infoHash,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Searches Sukebei.nyaa.si Real-Life Videos RSS (c=2_2) — strong for indie/ManyVids/Asian-mature/JAV.
+ */
+export async function searchSukebei(
+  query: string,
+  mediaItem: NormalizedMediaItem,
+  timeoutMs = 5000
+): Promise<IndexerResult[]> {
+  const cleanQ = normalizeTorrentQuery(query);
+  if (cleanQ.length < 3) return [];
+
+  const url = new URL('https://sukebei.nyaa.si/');
+  url.searchParams.set('page', 'rss');
+  url.searchParams.set('q', cleanQ);
+  url.searchParams.set('c', '2_2');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url.toString(), {
+      headers: {
+        'User-Agent': 'NuvioAdultAddon/1.0',
+        Accept: 'application/rss+xml, application/xml, text/xml',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    return parseSukebeiRssXml(xml, mediaItem);
   } catch {
     return [];
   } finally {

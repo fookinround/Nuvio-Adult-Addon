@@ -226,6 +226,14 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
             <input type="password" id="nzbfinderApiKey" placeholder="Worker secret default" />
           </div>
           <div class="field">
+            <label for="ninjacentralUrl">NinjaCentral Newznab URL</label>
+            <input type="text" id="ninjacentralUrl" placeholder="https://ninjacentral.co.za/api" />
+          </div>
+          <div class="field">
+            <label for="ninjacentralApiKey">NinjaCentral API Key</label>
+            <input type="password" id="ninjacentralApiKey" placeholder="Worker secret default" />
+          </div>
+          <div class="field">
             <label for="treasuremapsUrl">Treasure Maps Newznab URL</label>
             <input type="text" id="treasuremapsUrl" placeholder="https://.../api" />
           </div>
@@ -282,8 +290,8 @@ export function renderConfigurePage(config: ResolvedConfig, origin: string): str
 
       const optFields = [
         'accessToken', 'tpdbApiKey', 'stashdbApiKey', 'torboxApiKey', 'realDebridApiKey',
-        'nzbfinderApiKey', 'treasuremapsUrl', 'treasuremapsApiKey',
-        'prowlarrUrl', 'prowlarrApiKey'
+        'nzbfinderApiKey', 'ninjacentralUrl', 'ninjacentralApiKey',
+        'treasuremapsUrl', 'treasuremapsApiKey', 'prowlarrUrl', 'prowlarrApiKey'
       ];
       for (const id of optFields) {
         const val = document.getElementById(id).value.trim();

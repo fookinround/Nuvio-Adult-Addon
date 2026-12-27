@@ -1,4 +1,6 @@
-import { MetadataService } from '../providers/metadata';
+import { TorBoxClient } from '../debrid/torbox';
+import { formatBytes, parseReleaseInfo } from '../indexers/queryBuilder';
+import { MetadataService, normalizeMovieTitleKey, normalizeSceneDedupKey } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
 import {
@@ -57,6 +59,16 @@ function asSeriesScenePreviews(metas: MetaPreview[]): MetaPreview[] {
   }));
 }
 
+function cleanCloudDisplayTitle(raw: string): string {
+  const cleaned = raw
+    .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
+    .replace(/\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|HEVC|x264|x265|WEB-?DL|DVDRip|BDRip)\b.*/i, '')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || raw;
+}
+
 export async function handleCatalog(
   config: ResolvedConfig,
   type: string,
@@ -70,6 +82,74 @@ export async function handleCatalog(
 
   // Accept both 'series' (v2.2.0+) and legacy 'movie' for Scene catalogs during manifest refresh
   const isSceneType = type === 'series' || type === 'movie';
+
+  if (isSceneType && catalogId === 'tb-my-cloud') {
+    const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+    if (!torbox.isConfigured) return { metas: [] };
+    const [cloudItems, sceneLib, moviesLib] = await Promise.all([
+      torbox.getMyCloudItems().catch(() => []),
+      loadVerifiedLibrary(kv),
+      loadVerifiedMovies(kv),
+    ]);
+    if (cloudItems.length === 0) return { metas: [] };
+
+    const metas: MetaPreview[] = [];
+    const seenMetaIds = new Set<string>();
+    for (const item of cloudItems) {
+      const displayTitle = cleanCloudDisplayTitle(item.name);
+      const sceneKey = normalizeSceneDedupKey(displayTitle);
+      const movieKey = normalizeMovieTitleKey(displayTitle);
+      const matchedMovie =
+        movieKey.length >= 6
+          ? moviesLib.movies.find((m) => {
+              const mk = normalizeMovieTitleKey(m.preview.name);
+              return mk.length >= 6 && (movieKey.includes(mk) || mk.includes(movieKey));
+            })
+          : undefined;
+      const matchedScene =
+        !matchedMovie && sceneKey.length >= 6
+          ? sceneLib.scenes.find((s) => {
+              const sk = normalizeSceneDedupKey(s.preview.name);
+              return sk.length >= 6 && (sceneKey.includes(sk) || sk.includes(sceneKey));
+            })
+          : undefined;
+
+      if (matchedMovie) {
+        if (seenMetaIds.has(matchedMovie.preview.id)) continue;
+        seenMetaIds.add(matchedMovie.preview.id);
+        metas.push({
+          ...matchedMovie.preview,
+          type: 'movie',
+          posterShape: 'poster',
+        });
+      } else if (matchedScene) {
+        if (seenMetaIds.has(matchedScene.preview.id)) continue;
+        seenMetaIds.add(matchedScene.preview.id);
+        metas.push({
+          ...matchedScene.preview,
+          type: 'series',
+          posterShape: 'landscape',
+        });
+      } else {
+        const tbId = `tb:${item.protocol}:${item.id}`;
+        if (seenMetaIds.has(tbId)) continue;
+        seenMetaIds.add(tbId);
+        const info = parseReleaseInfo(item.name);
+        const protoLabel = item.protocol === 'usenet' ? 'Usenet' : 'Torrent';
+        metas.push({
+          id: tbId,
+          type: 'series',
+          name: displayTitle.slice(0, 90),
+          posterShape: 'landscape',
+          description: `☁️ TorBox Cloud (${protoLabel}) · ${info.resolution} · ${formatBytes(item.sizeBytes)}\n${item.name}`,
+          genres: ['TorBox Cloud', protoLabel, info.resolution],
+        });
+      }
+    }
+
+    const start = extra.skip;
+    return { metas: metas.slice(start, start + HUB_PAGE_SIZE) };
+  }
 
   if (isSceneType && catalogId === 'stash-latest-scenes') {
     const library = filterLibraryToTorboxOrEasynews(await loadVerifiedLibrary(kv));

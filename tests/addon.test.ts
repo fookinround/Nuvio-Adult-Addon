@@ -56,6 +56,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       'tpdb-movies-latest',
       'tpdb-movies-tags',
       'stash-fav-studios',
+      'tb-my-cloud',
       'stash-recent-watched',
       'tpdb-movies-discover',
       'tpdb-scenes',
@@ -76,12 +77,17 @@ describe('Nuvio Adult Addon HTTP routes', () => {
   it('serves /configure HTML and /health status', async () => {
     const healthRes = await app.request('http://localhost/health', {}, baseEnv);
     expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { ok: boolean; providers: Record<string, boolean> };
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      providers: Record<string, boolean | number>;
+    };
     expect(health.ok).toBe(true);
     expect(health.providers.tpdb).toBe(true);
     expect(health.providers.torbox).toBe(true);
     expect(health.providers.nzbfinder).toBe(true);
+    expect(health.providers.ninjacentral).toBe(false);
     expect(health.providers.treasuremaps).toBe(true);
+    expect(health.providers.extraNewznabCount).toBe(0);
 
     const cfgRes = await app.request('http://localhost/configure', {}, baseEnv);
     expect(cfgRes.status).toBe(200);
@@ -172,6 +178,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
     const nzbUrl = 'https://nzbfinder.ws/getnzb/xyz789.nzb';
     const nzbHash = md5Hex(nzbUrl);
 
+    let usenetCreated = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
 
@@ -222,6 +229,7 @@ describe('Nuvio Adult Addon HTTP routes', () => {
       }
 
       if (url.includes('/usenet/createusenetdownload')) {
+        usenetCreated = true;
         return new Response(JSON.stringify({ success: true, data: { usenetdownload_id: 999 } }), {
           status: 200,
         });
@@ -231,18 +239,20 @@ describe('Nuvio Adult Addon HTTP routes', () => {
         return new Response(
           JSON.stringify({
             success: true,
-            data: [
-              {
-                id: 999,
-                name: 'Vixen.25.04.18.Jane.Doe.Midnight.Poolside.2160p.HEVC.MP4',
-                download_finished: true,
-                cached: true,
-                files: [
-                  { id: 10, name: 'info.nfo', size: 1024 },
-                  { id: 11, name: 'Vixen.25.04.18.Jane.Doe.2160p.mp4', size: 3221225472 },
-                ],
-              },
-            ],
+            data: usenetCreated
+              ? [
+                  {
+                    id: 999,
+                    name: 'Vixen.25.04.18.Jane.Doe.Midnight.Poolside.2160p.HEVC.MP4',
+                    download_finished: true,
+                    cached: true,
+                    files: [
+                      { id: 10, name: 'info.nfo', size: 1024 },
+                      { id: 11, name: 'Vixen.25.04.18.Jane.Doe.2160p.mp4', size: 3221225472 },
+                    ],
+                  },
+                ]
+              : [],
           }),
           { status: 200 }
         );

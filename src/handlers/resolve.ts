@@ -1,5 +1,10 @@
 import { pickRdLink, RealDebridClient } from '../debrid/realdebrid';
-import { isDownloadReady, pickMainVideoFile, TorBoxClient } from '../debrid/torbox';
+import {
+  isDownloadFailed,
+  isDownloadReady,
+  pickMainVideoFile,
+  TorBoxClient,
+} from '../debrid/torbox';
 import { resolveEasynewsDirectUrl } from '../indexers/easynews';
 import type { ResolvedConfig } from '../types/config';
 import { md5Hex, verifyPayload } from '../utils/crypto';
@@ -13,7 +18,9 @@ const RESOLVED_CACHE_ORIGIN = 'https://cache.nuvio-adult.internal/v2-resolved/';
 const RESOLVED_CACHE_TTL_SECONDS = 900; // 15 min local PoP cache for TorBox/RD direct CDN URLs
 
 function buildResolvedCacheKey(protocol: string, payload: ResolveTokenPayload): string {
-  const source = payload.magnet || payload.url || payload.title;
+  const source = payload.torboxId
+    ? `tbid:${payload.torboxId}`
+    : payload.magnet || payload.url || payload.title;
   return `${protocol}/${md5Hex(`${protocol}:${source}`)}`;
 }
 
@@ -66,20 +73,22 @@ export async function preResolveTorboxStream(
     const existing = await readResolvedUrlCache(cacheKey);
     if (existing) return;
 
-    let downloadId: number | undefined;
-    if (payload.protocol === 'usenet') {
-      if (!payload.url) return;
-      const existingList = await torbox.getUsenetList(true).catch(() => []);
-      const normTarget = payload.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 60);
-      const found = existingList.find((item) => {
-        const normName = (item.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-        return normTarget.length >= 10 && normName.includes(normTarget);
-      });
-      downloadId = found ? found.id : await torbox.createUsenetDownload(payload.url, payload.title);
-    } else {
-      const magnet = payload.magnet || payload.url;
-      if (!magnet) return;
-      downloadId = await torbox.createTorrent(magnet);
+    let downloadId: number | undefined = payload.torboxId;
+    if (!downloadId) {
+      if (payload.protocol === 'usenet') {
+        if (!payload.url) return;
+        const existingList = await torbox.getUsenetList(true).catch(() => []);
+        const normTarget = payload.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 60);
+        const found = existingList.find((item) => {
+          const normName = (item.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+          return normTarget.length >= 10 && normName.includes(normTarget);
+        });
+        downloadId = found ? found.id : await torbox.createUsenetDownload(payload.url, payload.title);
+      } else {
+        const magnet = payload.magnet || payload.url;
+        if (!magnet) return;
+        downloadId = await torbox.createTorrent(magnet);
+      }
     }
 
     if (!downloadId) return;
@@ -229,7 +238,9 @@ export async function handleResolve(opts: {
     return { status: 503, message: 'TorBox API key is not configured' };
   }
 
-  let downloadId = opts.existingId ? Number.parseInt(opts.existingId, 10) || undefined : undefined;
+  let downloadId = opts.existingId
+    ? Number.parseInt(opts.existingId, 10) || undefined
+    : payload.torboxId;
   try {
     if (!downloadId) {
       if (protocol === 'usenet') {
@@ -270,6 +281,12 @@ export async function handleResolve(opts: {
           await writeResolvedUrlCache(cacheKey, cdnUrl);
           return { status: 302, redirectUrl: cdnUrl, payload };
         }
+      }
+      if (item && isDownloadFailed(item)) {
+        return {
+          status: 502,
+          message: 'TorBox download failed (incomplete/damaged release) — try another link',
+        };
       }
 
       if (attempt < maxPolls - 1 && pollDelayMs > 0) {

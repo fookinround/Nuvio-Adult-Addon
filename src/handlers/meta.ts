@@ -1,3 +1,5 @@
+import { TorBoxClient } from '../debrid/torbox';
+import { formatBytes, parseReleaseInfo } from '../indexers/queryBuilder';
 import { MetadataService, normalizeMovieTitleKey } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaDetail } from '../types/stremio';
@@ -14,6 +16,44 @@ export async function handleMeta(
   kv?: KVNamespace
 ): Promise<{ meta: MetaDetail | null }> {
   const id = decodeURIComponent(rawId).replace(/\.json$/i, '');
+
+  const tbMatch = id.match(/^tb:(usenet|torrent):(\d+)$/i);
+  if (tbMatch) {
+    const proto = tbMatch[1].toLowerCase() as 'usenet' | 'torrent';
+    const torboxId = Number.parseInt(tbMatch[2], 10);
+    const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+    if (!torbox.isConfigured || !Number.isFinite(torboxId)) return { meta: null };
+    const cloudItems = await torbox.getMyCloudItems().catch(() => []);
+    const found = cloudItems.find((item) => item.protocol === proto && item.id === torboxId);
+    if (!found) return { meta: null };
+    const info = parseReleaseInfo(found.name);
+    const protoLabel = proto === 'usenet' ? 'Usenet' : 'Torrent';
+    const displayName = found.name
+      .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
+      .replace(/[._]+/g, ' ')
+      .trim();
+    return {
+      meta: {
+        id: `tb:${proto}:${found.id}`,
+        type: 'series',
+        name: displayName,
+        posterShape: 'landscape',
+        description: `☁️ TorBox Cloud (${protoLabel})\nResolution: ${info.resolution}\nSize: ${formatBytes(found.sizeBytes)}\nFilename: ${found.name}`,
+        genres: ['TorBox Cloud', protoLabel, info.resolution],
+        releaseInfo: found.updatedAt ? found.updatedAt.slice(0, 10) : undefined,
+        videos: [
+          {
+            id: `tb:${proto}:${found.id}`,
+            title: `Play from TorBox Cloud — ${displayName}`,
+            season: 1,
+            episode: 1,
+            released: found.updatedAt || undefined,
+          },
+        ],
+      },
+    };
+  }
+
   const metadata = new MetadataService(config);
   const meta = await metadata.getMetaDetail(id);
 

@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import type { CatalogKey, Env, ResolvedConfig, UserConfig } from '../types/config';
+import type {
+  CatalogKey,
+  Env,
+  ExtraNewznabIndexerConfig,
+  ResolvedConfig,
+  UserConfig,
+} from '../types/config';
 
 export const ALL_CATALOGS: CatalogKey[] = ['favorites', 'scenes', 'studios', 'performers'];
 
@@ -25,11 +31,35 @@ const userConfigSchema = z.object({
   easynewsPassword: z.string().optional(),
   nzbfinderUrl: z.string().url().optional().or(z.literal('')),
   nzbfinderApiKey: z.string().optional(),
+  ninjacentralUrl: z.string().url().optional().or(z.literal('')),
+  ninjacentralApiKey: z.string().optional(),
   treasuremapsUrl: z.string().url().optional().or(z.literal('')),
   treasuremapsApiKey: z.string().optional(),
   prowlarrUrl: z.string().url().optional().or(z.literal('')),
   prowlarrApiKey: z.string().optional(),
 });
+
+function parseExtraNewznabIndexers(raw?: string): ExtraNewznabIndexerConfig[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: ExtraNewznabIndexerConfig[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+      const url = typeof obj.url === 'string' ? obj.url.trim().replace(/\/+$/, '') : '';
+      const apiKey = typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '';
+      const categories = typeof obj.categories === 'string' ? obj.categories.trim() : undefined;
+      if (!name || !url || !apiKey || !/^https?:\/\//i.test(url)) continue;
+      out.push({ name, url, apiKey, ...(categories ? { categories } : {}) });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 function base64UrlDecode(input: string): string {
   const padded = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -110,8 +140,15 @@ export function resolveConfig(env: Env, userConfig: Partial<UserConfig>): Resolv
     easynewsPassword: (userConfig.easynewsPassword || env.EASYNEWS_PASSWORD || '').trim(),
     nzbfinderUrl: (userConfig.nzbfinderUrl || env.NZBFINDER_URL || 'https://nzbfinder.ws/api').replace(/\/+$/, ''),
     nzbfinderApiKey: (userConfig.nzbfinderApiKey || env.NZBFINDER_API_KEY || '').trim(),
+    ninjacentralUrl: (
+      userConfig.ninjacentralUrl ||
+      env.NINJACENTRAL_URL ||
+      'https://ninjacentral.co.za/api'
+    ).replace(/\/+$/, ''),
+    ninjacentralApiKey: (userConfig.ninjacentralApiKey || env.NINJACENTRAL_API_KEY || '').trim(),
     treasuremapsUrl: (userConfig.treasuremapsUrl || env.TREASUREMAPS_URL || '').replace(/\/+$/, ''),
     treasuremapsApiKey: (userConfig.treasuremapsApiKey || env.TREASUREMAPS_API_KEY || '').trim(),
+    extraNewznabIndexers: parseExtraNewznabIndexers(env.EXTRA_NEWZNAB_INDEXERS),
     prowlarrUrl: (userConfig.prowlarrUrl || env.PROWLARR_URL || '').replace(/\/+$/, ''),
     prowlarrApiKey: (userConfig.prowlarrApiKey || env.PROWLARR_API_KEY || '').trim(),
     signingSecret,

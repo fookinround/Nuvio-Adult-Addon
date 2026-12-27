@@ -1,8 +1,16 @@
+export interface ExtraNewznabIndexerConfig {
+  name: string;
+  url: string;
+  apiKey: string;
+  categories?: string;
+}
+
 export interface Env {
   // Non-secret defaults from wrangler.toml
   TPDB_BASE_URL?: string;
   STASHDB_URL?: string;
   NZBFINDER_URL?: string;
+  NINJACENTRAL_URL?: string;
   TREASUREMAPS_URL?: string;
   PROWLARR_URL?: string;
   TORBOX_BASE_URL?: string;
@@ -18,7 +26,9 @@ export interface Env {
   TORBOX_API_KEY?: string;
   REALDEBRID_API_KEY?: string;
   NZBFINDER_API_KEY?: string;
+  NINJACENTRAL_API_KEY?: string;
   TREASUREMAPS_API_KEY?: string;
+  EXTRA_NEWZNAB_INDEXERS?: string;
   PROWLARR_API_KEY?: string;
   EASYNEWS_USERNAME?: string;
   EASYNEWS_PASSWORD?: string;
@@ -54,6 +64,8 @@ export interface UserConfig {
   easynewsPassword?: string;
   nzbfinderUrl?: string;
   nzbfinderApiKey?: string;
+  ninjacentralUrl?: string;
+  ninjacentralApiKey?: string;
   treasuremapsUrl?: string;
   treasuremapsApiKey?: string;
   prowlarrUrl?: string;
@@ -75,8 +87,11 @@ export interface ResolvedConfig {
   easynewsPassword: string;
   nzbfinderUrl: string;
   nzbfinderApiKey: string;
+  ninjacentralUrl: string;
+  ninjacentralApiKey: string;
   treasuremapsUrl: string;
   treasuremapsApiKey: string;
+  extraNewznabIndexers: ExtraNewznabIndexerConfig[];
   prowlarrUrl: string;
   prowlarrApiKey: string;
   signingSecret: string;

@@ -1,3 +1,5 @@
+import { md5Hex } from '../utils/crypto';
+
 export interface TorBoxFile {
   id: number;
   name: string;
@@ -13,7 +15,20 @@ export interface TorBoxDownloadItem {
   download_finished?: boolean;
   cached?: boolean;
   progress?: number;
+  size?: number;
+  updated_at?: string;
+  created_at?: string;
   files?: TorBoxFile[];
+}
+
+export interface TorBoxCloudItem {
+  id: number;
+  protocol: 'usenet' | 'torrent';
+  name: string;
+  sizeBytes: number;
+  hash?: string;
+  files?: TorBoxFile[];
+  updatedAt?: string;
 }
 
 interface TorBoxEnvelope<T> {
@@ -77,6 +92,47 @@ export function isDownloadReady(item: TorBoxDownloadItem): boolean {
   if (typeof item.progress === 'number' && item.progress >= 1) return true;
   const state = (item.download_state || '').toLowerCase();
   return state === 'completed' || state === 'cached' || state === 'seeding' || state === 'uploading';
+}
+
+const FAILED_STATE_REGEX = /error|fail|dead|missing|unrepairable|par2_fail|corrupt|stalled|canceled|cancelled/i;
+
+export function isDownloadFailed(item: TorBoxDownloadItem): boolean {
+  if (isDownloadReady(item)) return false;
+  const state = (item.download_state || '').toLowerCase();
+  return FAILED_STATE_REGEX.test(state);
+}
+
+const PLAN_OR_QUOTA_REGEX = /PLAN_RESTRICTED|ACTIVE_LIMIT|RATE_LIMIT|UPGRADE|DOWNLOAD_LIMIT|COOLDOWN/i;
+
+export class TorBoxUsenetError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly isPlanOrQuotaError: boolean;
+
+  constructor(message: string, status = 0, code = '') {
+    super(message);
+    this.name = 'TorBoxUsenetError';
+    this.status = status;
+    this.code = code;
+    this.isPlanOrQuotaError =
+      status === 403 ||
+      status === 429 ||
+      PLAN_OR_QUOTA_REGEX.test(code) ||
+      PLAN_OR_QUOTA_REGEX.test(message);
+  }
+}
+
+const TB_CLOUD_CACHE_PREFIX = 'https://cache.nuvio-adult.internal/v1-tb-cloud/';
+const TB_CLOUD_CACHE_TTL_SECONDS = 30;
+
+function getEdgeCache(): Cache | null {
+  try {
+    return typeof caches !== 'undefined'
+      ? ((caches as unknown as { default?: Cache }).default ?? null)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export class TorBoxClient {
@@ -178,7 +234,20 @@ export class TorBoxClient {
       body: form,
     });
     if (!res.ok) {
-      throw new Error(`TorBox createusenetdownload failed (${res.status})`);
+      let detail = '';
+      let code = '';
+      try {
+        const errJson = (await res.json()) as { error?: string; detail?: string };
+        code = errJson?.error || '';
+        detail = errJson?.detail || '';
+      } catch {
+        // Non-JSON error body
+      }
+      throw new TorBoxUsenetError(
+        `TorBox createusenetdownload failed (${res.status})${detail ? `: ${detail}` : ''}`,
+        res.status,
+        code
+      );
     }
     const json = (await res.json()) as TorBoxEnvelope<{
       usenetdownload_id?: number;
@@ -186,9 +255,86 @@ export class TorBoxClient {
     }>;
     const id = json.data?.usenetdownload_id ?? json.data?.id;
     if (!json.success || !id) {
-      throw new Error(`TorBox createusenetdownload error: ${json.detail || json.error || 'unknown'}`);
+      const code = json.error || '';
+      const detail = json.detail || code || 'unknown';
+      throw new TorBoxUsenetError(`TorBox createusenetdownload error: ${detail}`, res.status, code);
     }
     return id;
+  }
+
+  /**
+   * Lists completed Usenet & Torrent items from the user's personal TorBox cloud
+   * (30s local PoP Edge Cache unless bypassCache=true).
+   */
+  async getMyCloudItems(opts: { bypassCache?: boolean } = {}): Promise<TorBoxCloudItem[]> {
+    if (!this.isConfigured) return [];
+    const cache = !opts.bypassCache ? getEdgeCache() : null;
+    const cacheKey = `${TB_CLOUD_CACHE_PREFIX}${md5Hex(this.apiKey)}`;
+    if (cache) {
+      try {
+        const hit = await cache.match(new Request(cacheKey));
+        if (hit) {
+          const parsed = (await hit.json()) as TorBoxCloudItem[];
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const [usenetList, torrentList] = await Promise.all([
+      this.getUsenetList(Boolean(opts.bypassCache)).catch(() => []),
+      this.getTorrentList(Boolean(opts.bypassCache)).catch(() => []),
+    ]);
+
+    const items: TorBoxCloudItem[] = [];
+    const pushList = (list: TorBoxDownloadItem[], protocol: 'usenet' | 'torrent') => {
+      for (const entry of list) {
+        if (!entry || !isDownloadReady(entry)) continue;
+        const files = Array.isArray(entry.files) ? entry.files : undefined;
+        const hasVideo = !files || files.length === 0 || Boolean(pickMainVideoFile(files));
+        if (!hasVideo) continue;
+        const mainVideo = pickMainVideoFile(files);
+        const totalFileSize = files ? files.reduce((sum, f) => sum + (f.size || 0), 0) : 0;
+        items.push({
+          id: entry.id,
+          protocol,
+          name: entry.name || mainVideo?.short_name || mainVideo?.name || `TorBox ${protocol} #${entry.id}`,
+          sizeBytes: mainVideo?.size || entry.size || totalFileSize || 0,
+          hash: entry.hash,
+          files,
+          updatedAt: entry.updated_at || entry.created_at,
+        });
+      }
+    };
+
+    pushList(usenetList, 'usenet');
+    pushList(torrentList, 'torrent');
+
+    items.sort((a, b) => {
+      const tA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+      const tB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+      if (!Number.isNaN(tA) && !Number.isNaN(tB) && tA !== tB) return tB - tA;
+      return b.id - a.id;
+    });
+
+    if (cache && items.length > 0) {
+      try {
+        await cache.put(
+          new Request(cacheKey),
+          new Response(JSON.stringify(items), {
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': `public, max-age=${TB_CLOUD_CACHE_TTL_SECONDS}`,
+            },
+          })
+        );
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return items;
   }
 
   async getUsenetList(bypassCache = true): Promise<TorBoxDownloadItem[]> {

@@ -1,13 +1,27 @@
 import { RealDebridClient } from '../debrid/realdebrid';
-import { TorBoxClient } from '../debrid/torbox';
+import {
+  isDownloadFailed,
+  isDownloadReady,
+  pickMainVideoFile,
+  TorBoxClient,
+  TorBoxUsenetError,
+  type TorBoxDownloadItem,
+} from '../debrid/torbox';
 import { searchEasynews } from '../indexers/easynews';
-import { searchNewznab } from '../indexers/newznab';
-import { buildSearchQueryWaves, MIN_MOVIE_MATCH_SCORE } from '../indexers/queryBuilder';
+import { getConfiguredNewznabIndexers, searchNewznab } from '../indexers/newznab';
+import { searchProwlarr } from '../indexers/prowlarr';
+import {
+  buildSearchQueryWaves,
+  MIN_MOVIE_MATCH_SCORE,
+  parseReleaseInfo,
+  scoreCandidate,
+} from '../indexers/queryBuilder';
 import {
   searchApibay,
-  searchBitsearch,
   searchKnaben,
   searchSolidtorrents,
+  searchSukebei,
+  searchTorrentsCsv,
 } from '../indexers/torrents';
 import {
   hasBlockedYouthTag,
@@ -25,7 +39,7 @@ import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { IndexerResult, NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
-import { HUB_PAGE_SIZE, rotateShuffle } from './library';
+import { HUB_PAGE_SIZE, MAX_ACTIVE_TORBOX_SLOTS, rotateShuffle } from './library';
 import { loadTasteProfile, type TasteProfile } from './profile';
 
 export const SCORE_TPDB_SITE_ID = '232e60de-089f-45e6-a6b2-403cac81e04f';
@@ -60,6 +74,8 @@ const MAX_VERIFIED_MOVIES = 1000;
 const REJECT_TTL_MS = 5 * 24 * 60 * 60 * 1000;
 const MIN_FULL_MOVIE_BYTES = 0.8 * 1024 ** 3; // 0.8 GB floor to exclude single-scene clips
 const MAX_DAILY_MOVIE_CACHE = 100;
+const MAX_DAILY_DISCOVERY_MOVIES = 30; // 30% of daily movie budget reserved for other-studio mature discoveries
+const MAX_MOVIE_QUEUE_PER_RUN = 2; // Combined with 2 scenes/run = max 48 NZBs/hr (< 60/hr limit)
 const STALLED_CACHE_MS = 45 * 60 * 1000;
 
 const NON_MATURE_YOUTH_REGEX = YOUTH_CROSSOVER_BLOCK_REGEX;
@@ -221,6 +237,7 @@ export interface VerifiedMoviesLibrary {
   rejectedIds: Record<string, number>;
   pendingCache: PendingMovieCacheRecord[];
   dailyCacheCount: number;
+  dailyDiscoveryCacheCount?: number;
   dailyCacheDate: string;
   nextPage: number;
   sourceIndex: number;
@@ -234,6 +251,7 @@ export function emptyVerifiedMoviesLibrary(): VerifiedMoviesLibrary {
     rejectedIds: {},
     pendingCache: [],
     dailyCacheCount: 0,
+    dailyDiscoveryCacheCount: 0,
     dailyCacheDate: '',
     nextPage: 1,
     sourceIndex: 0,
@@ -276,6 +294,32 @@ export function dedupeMovieRecords(records: VerifiedMovieRecord[]): VerifiedMovi
   return Array.from(byTitle.values());
 }
 
+export function hasMatchingTorboxMovieDownload(
+  readyItems: TorBoxDownloadItem[],
+  item: NormalizedMediaItem
+): boolean {
+  if (readyItems.length === 0) return false;
+  const SINGLE_SCENE_REGEX = /\b(scene\s*\d+|sc\s*\d+|ep\s*\d+|part\s*\d+\s*of|clip\s*\d+|s\d{1,2}e\d{1,2})\b/i;
+  for (const dl of readyItems) {
+    const mainFile = pickMainVideoFile(dl.files);
+    const title = dl.name || mainFile?.short_name || mainFile?.name || '';
+    if (!title || SINGLE_SCENE_REGEX.test(title)) continue;
+    const info = parseReleaseInfo(title);
+    if (info.isJunk || info.isCompilation) continue;
+    const sizeBytes = mainFile?.size || dl.size || 0;
+    if (sizeBytes > 0) {
+      if (sizeBytes < MIN_FULL_MOVIE_BYTES) continue;
+      if (info.resolution === '2160p' && sizeBytes < 1.5 * 1024 ** 3) continue;
+    }
+    const score = Math.max(
+      scoreCandidate(title, item),
+      mainFile?.short_name ? scoreCandidate(mainFile.short_name, item) : 0
+    );
+    if (score >= MIN_MOVIE_MATCH_SCORE) return true;
+  }
+  return false;
+}
+
 export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMoviesLibrary> {
   if (!kv) return emptyVerifiedMoviesLibrary();
   try {
@@ -294,6 +338,8 @@ export async function loadVerifiedMovies(kv?: KVNamespace): Promise<VerifiedMovi
       rejectedIds: raw.rejectedIds && typeof raw.rejectedIds === 'object' ? raw.rejectedIds : {},
       pendingCache: Array.isArray(raw.pendingCache) ? raw.pendingCache : [],
       dailyCacheCount: typeof raw.dailyCacheCount === 'number' ? raw.dailyCacheCount : 0,
+      dailyDiscoveryCacheCount:
+        typeof raw.dailyDiscoveryCacheCount === 'number' ? raw.dailyDiscoveryCacheCount : 0,
       dailyCacheDate: typeof raw.dailyCacheDate === 'string' ? raw.dailyCacheDate : '',
       nextPage: typeof raw.nextPage === 'number' && raw.nextPage >= 1 ? raw.nextPage : 1,
       sourceIndex: typeof raw.sourceIndex === 'number' && raw.sourceIndex >= 0 ? raw.sourceIndex : 0,
@@ -505,6 +551,7 @@ export async function runMovieHarvest(
   if (lib.dailyCacheDate !== todayStr) {
     lib.dailyCacheDate = todayStr;
     lib.dailyCacheCount = 0;
+    lib.dailyDiscoveryCacheCount = 0;
   }
 
   const cleanRejected: Record<string, number> = {};
@@ -513,25 +560,60 @@ export async function runMovieHarvest(
   }
   lib.rejectedIds = cleanRejected;
 
-  // Step 0: Promote completed pending auto-cached Full Movies from TorBox & Real-Debrid into verified KV
+  // Step 0: Fetch TorBox lists ONCE for pending promotion, instant failed-job deletion, active slot tracking & Wave A0 cloud check
   let promoted = 0;
+  let activeDownloads = 0;
+  let readyCloudItems: TorBoxDownloadItem[] = [];
   const newlyVerified: VerifiedMovieRecord[] = [];
-  if ((useTorbox || useRd) && lib.pendingCache.length > 0) {
-    const [usenetList, torrentList] = useTorbox
-      ? await Promise.all([
-          torbox.getUsenetList(true).catch(() => []),
-          torbox.getTorrentList(true).catch(() => []),
-        ])
-      : [[], []];
-    const usenetById = new Map(usenetList.map((u) => [String(u.id), u]));
-    const torrentById = new Map(torrentList.map((t) => [String(t.id), t]));
-    const stillPending: PendingMovieCacheRecord[] = [];
+  if (useTorbox) {
+    const [usenetList, torrentList] = await Promise.all([
+      torbox.getUsenetList(true).catch(() => []),
+      torbox.getTorrentList(true).catch(() => []),
+    ]);
+    readyCloudItems = [...usenetList, ...torrentList].filter((d) => isDownloadReady(d));
+    activeDownloads =
+      usenetList.filter((u) => !isDownloadReady(u) && !isDownloadFailed(u)).length +
+      torrentList.filter((t) => !isDownloadReady(t) && !isDownloadFailed(t)).length;
 
-    for (const p of lib.pendingCache) {
-      if (p.protocol === 'rd') {
-        if (!useRd) continue;
-        const info = await realDebrid.getTorrentInfo(p.externalId).catch(() => null);
-        if (info?.status === 'downloaded') {
+    if (lib.pendingCache.length > 0) {
+      const usenetById = new Map(usenetList.map((u) => [String(u.id), u]));
+      const torrentById = new Map(torrentList.map((t) => [String(t.id), t]));
+      const stillPending: PendingMovieCacheRecord[] = [];
+      const toDelete: Array<Promise<unknown>> = [];
+
+      for (const p of lib.pendingCache) {
+        if (p.protocol === 'rd') {
+          if (!useRd) continue;
+          const info = await realDebrid.getTorrentInfo(p.externalId).catch(() => null);
+          if (info?.status === 'downloaded') {
+            newlyVerified.push({
+              id: p.id,
+              preview: normalizeStoredMoviePreview(p.preview),
+              date: p.date,
+              studioName: p.studioName,
+              isFavoriteStudio: p.isFavoriteStudio,
+              tags: p.tags,
+              streamSource: 'rd',
+              verifiedAt: now,
+              matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+            });
+            promoted++;
+          } else if (
+            !info ||
+            ['error', 'dead', 'virus', 'magnet_error'].includes(info.status) ||
+            now - p.queuedAt >= STALLED_CACHE_MS
+          ) {
+            toDelete.push(realDebrid.deleteTorrent(p.externalId).catch(() => undefined));
+            lib.rejectedIds[p.id] = now;
+          } else {
+            stillPending.push(p);
+          }
+          continue;
+        }
+
+        const item =
+          p.protocol === 'usenet' ? usenetById.get(p.externalId) : torrentById.get(p.externalId);
+        if (item && isDownloadReady(item)) {
           newlyVerified.push({
             id: p.id,
             preview: normalizeStoredMoviePreview(p.preview),
@@ -539,30 +621,34 @@ export async function runMovieHarvest(
             studioName: p.studioName,
             isFavoriteStudio: p.isFavoriteStudio,
             tags: p.tags,
-            streamSource: 'rd',
+            streamSource: 'torbox',
             verifiedAt: now,
-          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+            matchVersion: CURRENT_MOVIE_MATCH_VERSION,
           });
           promoted++;
-        } else if (
-          !info ||
-          ['error', 'dead', 'virus', 'magnet_error'].includes(info.status) ||
-          now - p.queuedAt >= STALLED_CACHE_MS
-        ) {
-          await realDebrid.deleteTorrent(p.externalId).catch(() => undefined);
+        } else if (!item || isDownloadFailed(item) || now - p.queuedAt >= STALLED_CACHE_MS) {
+          const numId = Number.parseInt(p.externalId, 10);
+          if (Number.isFinite(numId) && numId > 0) {
+            toDelete.push(
+              p.protocol === 'usenet'
+                ? torbox.deleteUsenetDownload(numId)
+                : torbox.deleteTorrent(numId)
+            );
+          }
           lib.rejectedIds[p.id] = now;
         } else {
           stillPending.push(p);
         }
-        continue;
       }
-
-      const item =
-        p.protocol === 'usenet' ? usenetById.get(p.externalId) : torrentById.get(p.externalId);
-      const isReady = Boolean(
-        item && (item.download_finished || item.cached || (item.progress ?? 0) >= 1)
-      );
-      if (isReady) {
+      if (toDelete.length > 0) await Promise.all(toDelete);
+      lib.pendingCache = stillPending;
+    }
+  } else if (useRd && lib.pendingCache.length > 0) {
+    const stillPending: PendingMovieCacheRecord[] = [];
+    for (const p of lib.pendingCache) {
+      if (p.protocol !== 'rd') continue;
+      const info = await realDebrid.getTorrentInfo(p.externalId).catch(() => null);
+      if (info?.status === 'downloaded') {
         newlyVerified.push({
           id: p.id,
           preview: normalizeStoredMoviePreview(p.preview),
@@ -570,15 +656,20 @@ export async function runMovieHarvest(
           studioName: p.studioName,
           isFavoriteStudio: p.isFavoriteStudio,
           tags: p.tags,
-          streamSource: 'torbox',
+          streamSource: 'rd',
           verifiedAt: now,
           matchVersion: CURRENT_MOVIE_MATCH_VERSION,
         });
         promoted++;
-      } else if (now - p.queuedAt < STALLED_CACHE_MS) {
-        stillPending.push(p);
-      } else {
+      } else if (
+        !info ||
+        ['error', 'dead', 'virus', 'magnet_error'].includes(info.status) ||
+        now - p.queuedAt >= STALLED_CACHE_MS
+      ) {
+        await realDebrid.deleteTorrent(p.externalId).catch(() => undefined);
         lib.rejectedIds[p.id] = now;
+      } else {
+        stillPending.push(p);
       }
     }
     lib.pendingCache = stillPending;
@@ -617,7 +708,7 @@ export async function runMovieHarvest(
       }
     }
     if (extraSources.length > 0) {
-      // Place newly liked TPDB studios & rotating favorite performers right at the front alongside the 7 core studios
+      // Place newly liked TPDB studios & rotating favorite performers right at the front alongside the 8 core studios
       sources = [...extraSources, ...sources];
     }
   }
@@ -697,13 +788,34 @@ export async function runMovieHarvest(
   let added = 0;
   let rejected = 0;
   let queuedForCache = 0;
+  const remainingAfterCloud: typeof toProbe = [];
   const easynewsMisses: typeof toProbe = [];
 
-  if (useEasynews && toProbe.length > 0) {
+  // Wave A0: Instant TorBox Cloud match (0 external calls)
+  for (const entry of toProbe) {
+    if (useTorbox && hasMatchingTorboxMovieDownload(readyCloudItems, entry.item)) {
+      newlyVerified.push({
+        id: entry.addonId,
+        preview: mediaItemToMetaPreview(entry.item),
+        date: entry.item.date,
+        studioName: entry.item.site?.name,
+        isFavoriteStudio: isFavoriteMovieStudio(entry.item),
+        tags: entry.item.tags,
+        streamSource: 'torbox',
+        verifiedAt: now,
+        matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+      });
+      added++;
+    } else {
+      remainingAfterCloud.push(entry);
+    }
+  }
+
+  if (useEasynews && remainingAfterCloud.length > 0) {
     const BATCH_SIZE = 5;
     const TIMEOUT_MS = 4500;
-    for (let i = 0; i < toProbe.length; i += BATCH_SIZE) {
-      const batch = toProbe.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < remainingAfterCloud.length; i += BATCH_SIZE) {
+      const batch = remainingAfterCloud.slice(i, i + BATCH_SIZE);
       const results = await Promise.all(
         batch.map(async (entry) => {
           let timedOut = false;
@@ -742,7 +854,7 @@ export async function runMovieHarvest(
             tags: entry.item.tags,
             streamSource: 'easynews',
             verifiedAt: now,
-          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+            matchVersion: CURRENT_MOVIE_MATCH_VERSION,
           });
           added++;
         } else if (!timedOut) {
@@ -751,19 +863,12 @@ export async function runMovieHarvest(
       }
     }
   } else {
-    easynewsMisses.push(...toProbe);
+    easynewsMisses.push(...remainingAfterCloud);
   }
 
-  // Wave B: Search Knaben + TPB + SolidTorrents + BitSearch + NZBFinder + Treasure Maps,
-  // batch-check TorBox Torrent & Usenet caches, and probe Real-Debrid for instant hits + favorite-studio auto-caching
+  // Wave B (Usenet-First): NZBFinder + NinjaCentral + Extra Newznab + Knaben + TPB + Torrents-CSV + SolidTorrents + Sukebei + Prowlarr
   if ((useTorbox || useRd) && easynewsMisses.length > 0) {
-    const newznabIndexers: Array<{ name: string; baseUrl: string; apiKey: string }> = [];
-    if (config.nzbfinderApiKey) {
-      newznabIndexers.push({ name: 'NZBFinder', baseUrl: config.nzbfinderUrl, apiKey: config.nzbfinderApiKey });
-    }
-    if (config.treasuremapsApiKey) {
-      newznabIndexers.push({ name: 'TreasureMaps', baseUrl: config.treasuremapsUrl, apiKey: config.treasuremapsApiKey });
-    }
+    const newznabIndexers = getConfiguredNewznabIndexers(config);
 
     const candidateLists: Array<{
       entry: (typeof easynewsMisses)[number];
@@ -773,26 +878,38 @@ export async function runMovieHarvest(
       validUsenetHashes: string[];
     }> = [];
 
-    const INDEXER_BATCH = 5;
+    const INDEXER_BATCH = 4;
     for (let i = 0; i < easynewsMisses.length; i += INDEXER_BATCH) {
       const batch = easynewsMisses.slice(i, i + INDEXER_BATCH);
       const batchRes = await Promise.all(
         batch.map(async (entry) => {
           const runQuery = async (q: string) => {
-            const [knaben, apibay, solid, bitsearch, ...nzbLists] = await Promise.all([
-              searchKnaben(q, entry.item).catch(() => []),
-              searchApibay(q, entry.item).catch(() => []),
-              searchSolidtorrents(q, entry.item).catch(() => []),
-              searchBitsearch(q, entry.item).catch(() => []),
-              ...newznabIndexers.map((idx) => searchNewznab(idx, q, entry.item).catch(() => [])),
+            const [nzbLists, knaben, csv, solid, sukebei, apibay, prowlarr] = await Promise.all([
+              Promise.all(newznabIndexers.map((idx) => searchNewznab(idx, q, entry.item, 4200).catch(() => []))),
+              searchKnaben(q, entry.item, 4000).catch(() => []),
+              searchTorrentsCsv(q, entry.item, 3800).catch(() => []),
+              searchSolidtorrents(q, entry.item, 4000).catch(() => []),
+              searchSukebei(q, entry.item, 4000).catch(() => []),
+              searchApibay(q, entry.item, 3800).catch(() => []),
+              config.enableProwlarr && config.prowlarrUrl && config.prowlarrApiKey
+                ? searchProwlarr({
+                    baseUrl: config.prowlarrUrl,
+                    apiKey: config.prowlarrApiKey,
+                    query: q,
+                    mediaItem: entry.item,
+                    includeTorrents: config.enableTorrents,
+                  }).catch(() => [])
+                : Promise.resolve([]),
             ]);
+            const prowlarrNzbs = prowlarr.filter((h) => h.protocol === 'usenet');
+            const prowlarrTorrents = prowlarr.filter((h) => h.protocol === 'torrent');
             return {
-              torrents: [...knaben, ...apibay, ...solid, ...bitsearch],
-              nzbs: nzbLists.flat(),
+              torrents: [...knaben, ...csv, ...solid, ...sukebei, ...apibay, ...prowlarrTorrents],
+              nzbs: [...nzbLists.flat(), ...prowlarrNzbs],
             };
           };
 
-          let primary = await runQuery(entry.queries[0]);
+          const primary = await runQuery(entry.queries[0]);
           const seenHash = new Set<string>();
           const validTorrents: IndexerResult[] = [];
           const collectTorrents = (list: IndexerResult[]) => {
@@ -815,7 +932,16 @@ export async function runMovieHarvest(
           }
 
           validTorrents.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0) || b.matchScore - a.matchScore);
-          validNzbs.sort((a, b) => b.matchScore - a.matchScore);
+          const isSweet = (c: IndexerResult) =>
+            c.resolution === '1080p' &&
+            c.container === 'mp4' &&
+            (!c.sizeBytes || (c.sizeBytes >= 1024 ** 3 && c.sizeBytes <= 3.5 * 1024 ** 3));
+          validNzbs.sort(
+            (a, b) =>
+              Number(isSweet(b)) - Number(isSweet(a)) ||
+              Number(b.codec === 'H.264') - Number(a.codec === 'H.264') ||
+              b.matchScore - a.matchScore
+          );
           const validTorrentHashes = validTorrents.map((h) => h.infoHash!.toLowerCase());
           const validUsenetHashes = validNzbs
             .map((h) => h.cacheHash?.toLowerCase())
@@ -841,9 +967,11 @@ export async function runMovieHarvest(
       : [new Set<string>(), new Set<string>()];
 
     let rdProbesThisRun = 0;
-    const MAX_RD_PROBES_PER_RUN = 8;
+    const MAX_RD_PROBES_PER_RUN = 6;
+    let usenetAllowed = useTorbox && newznabIndexers.length > 0;
 
     for (const { entry, validTorrents, validTorrentHashes, validNzbs, validUsenetHashes } of candidateLists) {
+      const isFavStudio = isFavoriteMovieStudio(entry.item);
       const hasCachedTorbox =
         useTorbox &&
         (validTorrentHashes.some((h) => cachedTorrentHashes.has(h)) ||
@@ -855,7 +983,7 @@ export async function runMovieHarvest(
           preview: mediaItemToMetaPreview(entry.item),
           date: entry.item.date,
           studioName: entry.item.site?.name,
-          isFavoriteStudio: isFavoriteMovieStudio(entry.item),
+          isFavoriteStudio: isFavStudio,
           tags: entry.item.tags,
           streamSource: 'torbox',
           verifiedAt: now,
@@ -865,7 +993,58 @@ export async function runMovieHarvest(
         continue;
       }
 
-      // Real-Debrid instant-cache check (if RD already has it cached, status='downloaded' immediately!)
+      const discoveryAllowed =
+        isFavStudio || (lib.dailyDiscoveryCacheCount ?? 0) < MAX_DAILY_DISCOVERY_MOVIES;
+      const canQueueTorbox =
+        useTorbox &&
+        discoveryAllowed &&
+        activeDownloads < MAX_ACTIVE_TORBOX_SLOTS &&
+        lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
+        queuedForCache < MAX_MOVIE_QUEUE_PER_RUN;
+
+      // 1. Usenet-FIRST auto-cache on TorBox Pro (before Real-Debrid probes!),
+      //    with automatic fallback to a 2nd Newznab indexer on single-NZB errors
+      let queued = false;
+      if (canQueueTorbox && usenetAllowed && validNzbs.length > 0) {
+        const attempts: IndexerResult[] = [validNzbs[0]];
+        const altNzb = validNzbs.find((n) => n.indexer !== validNzbs[0].indexer);
+        if (altNzb) attempts.push(altNzb);
+
+        for (const nzb of attempts) {
+          if (!nzb.downloadUrl) continue;
+          try {
+            const torboxId = await torbox.createUsenetDownload(nzb.downloadUrl, nzb.title);
+            lib.pendingCache.push({
+              id: entry.addonId,
+              preview: mediaItemToMetaPreview(entry.item),
+              date: entry.item.date,
+              studioName: entry.item.site?.name,
+              isFavoriteStudio: isFavStudio,
+              tags: entry.item.tags,
+              protocol: 'usenet',
+              externalId: String(torboxId),
+              queuedAt: now,
+            });
+            lib.dailyCacheCount++;
+            if (!isFavStudio) {
+              lib.dailyDiscoveryCacheCount = (lib.dailyDiscoveryCacheCount ?? 0) + 1;
+            }
+            activeDownloads++;
+            queuedForCache++;
+            queued = true;
+            break;
+          } catch (err) {
+            if (err instanceof TorBoxUsenetError && err.isPlanOrQuotaError) {
+              usenetAllowed = false;
+              break;
+            }
+            // Recoverable single-NZB error: try 2nd indexer NZB
+          }
+        }
+      }
+      if (queued) continue;
+
+      // 2. Real-Debrid instant-cache check (backup when no Usenet NZB queued)
       const bestTorrent =
         validTorrents.find((h) => h.magnetUrl && (h.seeders ?? 0) >= 1) ??
         validTorrents.find((h) => h.magnetUrl);
@@ -881,21 +1060,20 @@ export async function runMovieHarvest(
               preview: mediaItemToMetaPreview(entry.item),
               date: entry.item.date,
               studioName: entry.item.site?.name,
-              isFavoriteStudio: isFavoriteMovieStudio(entry.item),
+              isFavoriteStudio: isFavStudio,
               tags: entry.item.tags,
               streamSource: 'rd',
               verifiedAt: now,
-          matchVersion: CURRENT_MOVIE_MATCH_VERSION,
+              matchVersion: CURRENT_MOVIE_MATCH_VERSION,
             });
             added++;
             continue;
           }
-          // Not instantly cached on RD: keep queued only for favorite studios within daily cap, else delete to keep RD clean
           if (
-            isFavoriteMovieStudio(entry.item) &&
+            isFavStudio &&
             (bestTorrent.seeders ?? 0) >= 1 &&
             lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
-            queuedForCache < 3 &&
+            queuedForCache < MAX_MOVIE_QUEUE_PER_RUN &&
             info &&
             !['error', 'dead', 'virus', 'magnet_error'].includes(info.status)
           ) {
@@ -916,69 +1094,41 @@ export async function runMovieHarvest(
           }
           await realDebrid.deleteTorrent(rdId).catch(() => undefined);
         } catch {
-          // Fall through to TorBox auto-cache
+          // Fall through to seeded TorBox torrent
         }
       }
 
+      // 3. Seeded TorBox torrent fallback
       if (
-        useTorbox &&
-        isFavoriteMovieStudio(entry.item) &&
-        lib.dailyCacheCount < MAX_DAILY_MOVIE_CACHE &&
-        queuedForCache < 3
+        canQueueTorbox &&
+        bestTorrent?.magnetUrl &&
+        (bestTorrent.seeders ?? 0) >= 1
       ) {
-        // Quietly auto-cache rare uncached favorite-studio movie into TorBox (Usenet NZB first since it's fast, then seeded torrent)
-        let queued = false;
-        const bestNzb = validNzbs[0];
-        if (bestNzb?.downloadUrl) {
-          const torboxId = await torbox
-            .createUsenetDownload(bestNzb.downloadUrl, bestNzb.title)
-            .catch(() => 0);
-          if (torboxId) {
-            lib.pendingCache.push({
-              id: entry.addonId,
-              preview: mediaItemToMetaPreview(entry.item),
-              date: entry.item.date,
-              studioName: entry.item.site?.name,
-              isFavoriteStudio: true,
-              tags: entry.item.tags,
-              protocol: 'usenet',
-              externalId: String(torboxId),
-              queuedAt: now,
-            });
-            lib.dailyCacheCount++;
-            queuedForCache++;
-            queued = true;
+        const torboxId = await torbox.createTorrent(bestTorrent.magnetUrl).catch(() => 0);
+        if (torboxId) {
+          lib.pendingCache.push({
+            id: entry.addonId,
+            preview: mediaItemToMetaPreview(entry.item),
+            date: entry.item.date,
+            studioName: entry.item.site?.name,
+            isFavoriteStudio: isFavStudio,
+            tags: entry.item.tags,
+            protocol: 'torrent',
+            externalId: String(torboxId),
+            queuedAt: now,
+          });
+          lib.dailyCacheCount++;
+          if (!isFavStudio) {
+            lib.dailyDiscoveryCacheCount = (lib.dailyDiscoveryCacheCount ?? 0) + 1;
           }
+          activeDownloads++;
+          queuedForCache++;
+          continue;
         }
-        if (!queued && bestTorrent?.magnetUrl && (bestTorrent.seeders ?? 0) >= 1) {
-          const torboxId = await torbox
-            .createTorrent(bestTorrent.magnetUrl)
-            .catch(() => 0);
-          if (torboxId) {
-            lib.pendingCache.push({
-              id: entry.addonId,
-              preview: mediaItemToMetaPreview(entry.item),
-              date: entry.item.date,
-              studioName: entry.item.site?.name,
-              isFavoriteStudio: true,
-              tags: entry.item.tags,
-              protocol: 'torrent',
-              externalId: String(torboxId),
-              queuedAt: now,
-            });
-            lib.dailyCacheCount++;
-            queuedForCache++;
-            queued = true;
-          }
-        }
-        if (!queued) {
-          lib.rejectedIds[entry.addonId] = now;
-          rejected++;
-        }
-      } else {
-        lib.rejectedIds[entry.addonId] = now;
-        rejected++;
       }
+
+      lib.rejectedIds[entry.addonId] = now;
+      rejected++;
     }
   } else {
     for (const entry of easynewsMisses) {
@@ -1067,15 +1217,14 @@ export async function revalidateLegacyMovies(
     config.enableEasynews && config.easynewsUsername && config.easynewsPassword
   );
   const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
-  const useTorbox = Boolean(config.enableTorrents && torbox.isConfigured);
-
-  const newznabIndexers: Array<{ name: string; baseUrl: string; apiKey: string }> = [];
-  if (config.nzbfinderApiKey) {
-    newznabIndexers.push({ name: 'NZBFinder', baseUrl: config.nzbfinderUrl, apiKey: config.nzbfinderApiKey });
-  }
-  if (config.treasuremapsApiKey) {
-    newznabIndexers.push({ name: 'TreasureMaps', baseUrl: config.treasuremapsUrl, apiKey: config.treasuremapsApiKey });
-  }
+  const useTorbox = Boolean(torbox.isConfigured);
+  const newznabIndexers = getConfiguredNewznabIndexers(config);
+  const readyCloudItems = useTorbox
+    ? await Promise.all([
+        torbox.getUsenetList(true).catch(() => []),
+        torbox.getTorrentList(true).catch(() => []),
+      ]).then(([u, t]) => [...u, ...t].filter((d) => isDownloadReady(d)))
+    : [];
 
   const batch = legacy.slice(0, maxChecks);
   const now = Date.now();
@@ -1090,6 +1239,10 @@ export async function revalidateLegacyMovies(
         if (!rawId) return;
         const item = await tpdb.getMovie(rawId).catch(() => null);
         if (!item) return; // Upstream failure: skip instead of evicting
+        if (useTorbox && hasMatchingTorboxMovieDownload(readyCloudItems, item)) {
+          keptIds.set(rec.id, 'torbox');
+          return;
+        }
         const { wave1, wave2 } = buildSearchQueryWaves(item);
         const queries = [...wave1, ...wave2].slice(0, 2);
         if (queries.length === 0) return;
@@ -1122,16 +1275,28 @@ export async function revalidateLegacyMovies(
         if (useTorbox) {
           const batchRes = await Promise.all(
             queries.flatMap((q) => [
-              searchKnaben(q, item, 4000).catch(() => {
-                hadError = true;
-                return [];
-              }),
-              searchApibay(q, item, 4000).catch(() => {
-                hadError = true;
-                return [];
-              }),
+              ...(config.enableTorrents
+                ? [
+                    searchKnaben(q, item, 4000).catch(() => {
+                      hadError = true;
+                      return [];
+                    }),
+                    searchTorrentsCsv(q, item, 3800).catch(() => {
+                      hadError = true;
+                      return [];
+                    }),
+                    searchSolidtorrents(q, item, 4000).catch(() => {
+                      hadError = true;
+                      return [];
+                    }),
+                    searchApibay(q, item, 4000).catch(() => {
+                      hadError = true;
+                      return [];
+                    }),
+                  ]
+                : []),
               ...newznabIndexers.map((idx) =>
-                searchNewznab(idx, q, item).catch(() => {
+                searchNewznab(idx, q, item, 4000).catch(() => {
                   hadError = true;
                   return [];
                 })
@@ -1215,4 +1380,13 @@ export async function revalidateLegacyMovies(
     remainingLegacy,
     totalVerified: lib.movies.length,
   };
+}
+
+export async function resetRejectedMovies(kv?: KVNamespace): Promise<number> {
+  if (!kv) return 0;
+  const lib = await loadVerifiedMovies(kv);
+  const cleared = Object.keys(lib.rejectedIds).length;
+  lib.rejectedIds = {};
+  await saveVerifiedMovies(kv, lib);
+  return cleared;
 }

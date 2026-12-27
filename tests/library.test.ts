@@ -103,11 +103,11 @@ describe('KV Verified Playable Library selectors & cursor', () => {
     expect(recs.map((r) => r.id)).toContain('stash:scene:fav');
   });
 
-  it('enforces daily cap (15/day) and active TorBox slot guardrail (< 3)', () => {
+  it('enforces daily cap (15/day) and active TorBox Pro slot guardrail (< 6)', () => {
     const lib = emptyVerifiedLibrary();
     lib.dailyCacheCount = { date: '2026-12-12', count: 14 };
-    expect(canQueueMoreAutoCache(lib, 2, '2026-12-12', 15)).toBe(true);
-    expect(canQueueMoreAutoCache(lib, 3, '2026-12-12', 15)).toBe(false);
+    expect(canQueueMoreAutoCache(lib, 5, '2026-12-12', 15)).toBe(true);
+    expect(canQueueMoreAutoCache(lib, 6, '2026-12-12', 15)).toBe(false);
 
     lib.dailyCacheCount = { date: '2026-12-12', count: 15 };
     expect(canQueueMoreAutoCache(lib, 0, '2026-12-12', 15)).toBe(false);

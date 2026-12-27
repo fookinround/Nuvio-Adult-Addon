@@ -1,18 +1,7 @@
-import { XMLParser } from 'fast-xml-parser';
+import { fetchLatestNewznabFeed, getConfiguredNewznabIndexers } from '../indexers/newznab';
 import { parseReleaseInfo } from '../indexers/queryBuilder';
 import type { ResolvedConfig } from '../types/config';
 import type { NormalizedMediaItem } from '../types/metadata';
-
-interface RawRssItem {
-  title?: string;
-  pubDate?: string;
-}
-
-const parser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: '@_',
-  parseTagValue: false,
-});
 
 function toBase64Url(input: string): string {
   const bytes = new TextEncoder().encode(input);
@@ -62,49 +51,12 @@ export function decodeNzbMovieId(rawId: string): NormalizedMediaItem | null {
       kind: 'movie',
       title: parsed.t,
       date: parsed.d,
-      description: 'Direct Usenet / Torrent release from your NZBFinder adult feed.',
+      description: 'Direct Usenet / Torrent release from your configured Newznab feeds.',
       performers: [],
-      tags: ['Adult Movie', 'NZBFinder'],
+      tags: ['Adult Movie', 'Usenet'],
     };
   } catch {
     return null;
-  }
-}
-
-async function fetchFeedItems(baseUrl: string, apiKey: string, opts: { page?: number; q?: string }): Promise<RawRssItem[]> {
-  if (!baseUrl || !apiKey) return [];
-  const page = opts.page ?? 1;
-  const offset = (page - 1) * 25;
-  const url = new URL(baseUrl);
-  url.searchParams.set('t', 'search');
-  url.searchParams.set('cat', '6000');
-  url.searchParams.set('apikey', apiKey);
-  url.searchParams.set('limit', '45');
-  if (offset > 0) url.searchParams.set('offset', String(offset));
-  url.searchParams.set('q', opts.q || '1080p');
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(url.toString(), {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; NuvioAdultAddon/1.0)',
-        Accept: 'application/rss+xml, application/xml, text/xml',
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const xml = await res.text();
-    const parsed = parser.parse(xml) as {
-      rss?: { channel?: { item?: RawRssItem | RawRssItem[] } };
-    };
-    const rawItems = parsed?.rss?.channel?.item;
-    if (!rawItems) return [];
-    return Array.isArray(rawItems) ? rawItems : [rawItems];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -112,20 +64,28 @@ export async function listIndexerMovies(
   config: ResolvedConfig,
   opts: { page?: number; q?: string } = {}
 ): Promise<NormalizedMediaItem[]> {
-  const [nzbfItems, tmItems] = await Promise.all([
-    fetchFeedItems(config.nzbfinderUrl, config.nzbfinderApiKey, opts),
-    fetchFeedItems(config.treasuremapsUrl, config.treasuremapsApiKey, opts),
-  ]);
+  const indexers = getConfiguredNewznabIndexers(config);
+  if (indexers.length === 0) return [];
+  const page = opts.page ?? 1;
+  const offset = (page - 1) * 25;
 
-  const combined: Array<{ item: RawRssItem; source: string }> = [
-    ...nzbfItems.map((item) => ({ item, source: 'NZBFinder' })),
-    ...tmItems.map((item) => ({ item, source: 'Treasure Maps' })),
-  ];
+  const batches = await Promise.all(
+    indexers.map((idx) =>
+      fetchLatestNewznabFeed(idx, {
+        query: opts.q || '1080p',
+        categories: idx.categories || '6000',
+        limit: 45,
+        offset,
+        timeoutMs: 8000,
+      }).catch(() => [])
+    )
+  );
 
+  const combined = batches.flat();
   const seen = new Set<string>();
   const results: NormalizedMediaItem[] = [];
 
-  for (const { item, source } of combined) {
+  for (const item of combined) {
     const rawTitle = item.title?.trim();
     if (!rawTitle) continue;
     const info = parseReleaseInfo(rawTitle);
@@ -143,9 +103,9 @@ export async function listIndexerMovies(
       kind: 'movie',
       title,
       date,
-      description: `${rawTitle}\nDirect Usenet release (${info.resolution}) — guaranteed ${source} source.`,
+      description: `${rawTitle}\nDirect Usenet release (${info.resolution}) — guaranteed ${item.indexer} source.`,
       performers: [],
-      tags: ['Adult Movie', info.resolution, source],
+      tags: ['Adult Movie', info.resolution, item.indexer],
     });
   }
 

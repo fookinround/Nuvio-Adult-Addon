@@ -10,9 +10,20 @@ import { handleStream, prefetchStreamsForScene } from './handlers/stream';
 import { EASYNEWS_PINNED_FARM } from './indexers/easynews';
 import { mediaItemToMetaPreview, MetadataService } from './providers/metadata';
 import type { Env, ResolvedConfig } from './types/config';
-import { loadVerifiedLibrary, revalidateLegacyScenes, runBackgroundHarvest } from './utils/library';
-import { loadVerifiedMovies, revalidateLegacyMovies, runMovieHarvest } from './utils/moviesLibrary';
+import {
+  loadVerifiedLibrary,
+  resetRejectedScenes,
+  revalidateLegacyScenes,
+  runBackgroundHarvest,
+} from './utils/library';
+import {
+  loadVerifiedMovies,
+  resetRejectedMovies,
+  revalidateLegacyMovies,
+  runMovieHarvest,
+} from './utils/moviesLibrary';
 import { ackBackupQueueItems, loadTasteProfile, recordScenePlay } from './utils/profile';
+import { runUsenetDiscoveryRadar } from './utils/usenetRadar';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -54,7 +65,9 @@ app.get('/health', (c) => {
       realdebrid: Boolean(cfg.realDebridApiKey),
       easynews: Boolean(cfg.easynewsUsername && cfg.easynewsPassword),
       nzbfinder: Boolean(cfg.nzbfinderUrl && cfg.nzbfinderApiKey),
+      ninjacentral: Boolean(cfg.ninjacentralUrl && cfg.ninjacentralApiKey),
       treasuremaps: Boolean(cfg.treasuremapsUrl && cfg.treasuremapsApiKey),
+      extraNewznabCount: cfg.extraNewznabIndexers.length,
       prowlarr: Boolean(cfg.prowlarrUrl && cfg.prowlarrApiKey),
     },
     accessProtected: Boolean(c.env.ACCESS_TOKEN),
@@ -293,7 +306,8 @@ app.post('/:config/admin/warm', async (c) => {
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
   const maxProbesParam = Number.parseInt(c.req.query('max') || '18', 10);
   const maxProbes = Number.isFinite(maxProbesParam) ? Math.min(24, Math.max(4, maxProbesParam)) : 18;
-  const res = await runBackgroundHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes });
+  const resetRejected = c.req.query('reset') === '1';
+  const res = await runBackgroundHarvest(auth.config, c.env.ADDON_PREFS, { maxProbes, resetRejected });
   return c.json({ ok: true, ...res });
 });
 
@@ -308,6 +322,31 @@ app.post('/:config/admin/warm-movies', async (c) => {
   return c.json({ ok: true, ...res });
 });
 
+app.post('/:config/admin/usenet-radar', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const maxParam = Number.parseInt(c.req.query('max') || '1', 10);
+  const maxQueues = Number.isFinite(maxParam) ? Math.min(3, Math.max(0, maxParam)) : 1;
+  const indexerName = c.req.query('indexer')?.trim() || undefined;
+  const query = c.req.query('q');
+  const res = await runUsenetDiscoveryRadar(auth.config, c.env.ADDON_PREFS, {
+    maxQueues,
+    indexerName,
+    query: query !== undefined ? query : undefined,
+  });
+  return c.json({ ok: true, ...res });
+});
+
+app.post('/:config/admin/reset-rejected', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const [scenesCleared, moviesCleared] = await Promise.all([
+    resetRejectedScenes(c.env.ADDON_PREFS),
+    resetRejectedMovies(c.env.ADDON_PREFS),
+  ]);
+  return c.json({ ok: true, scenesCleared, moviesCleared });
+});
+
 app.get('/:config/admin/library-status', async (c) => {
   const auth = getAuthorizedConfig(c, c.req.param('config'));
   if (!auth) return c.json({ error: 'Unauthorized' }, 401);
@@ -320,8 +359,13 @@ app.get('/:config/admin/library-status', async (c) => {
     totalVerified: lib.scenes.length,
     totalVerifiedMovies: moviesLib.movies.length,
     totalRejected: Object.keys(lib.rejectedIds).length,
+    totalRejectedMovies: Object.keys(moviesLib.rejectedIds).length,
     pendingCount: lib.pendingCache.length,
+    pendingMoviesCount: moviesLib.pendingCache.length,
     dailyCacheCount: lib.dailyCacheCount,
+    dailyDiscoveryCount: lib.dailyDiscoveryCount,
+    dailyMoviesCacheCount: moviesLib.dailyCacheCount,
+    dailyMoviesDiscoveryCount: moviesLib.dailyDiscoveryCacheCount ?? 0,
     cursor: lib.cursor,
     updatedAt: lib.updatedAt,
   });
@@ -384,11 +428,17 @@ export default {
   request: app.request.bind(app),
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const config = resolveConfig(env, {});
+    const runRadar = Math.floor(Date.now() / (5 * 60_000)) % 3 === 0;
     ctx.waitUntil(
-      Promise.all([
-        runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 12 }),
-        runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 14 }),
-      ])
+      (async () => {
+        await Promise.all([
+          runBackgroundHarvest(config, env.ADDON_PREFS, { maxProbes: 10 }),
+          runMovieHarvest(config, env.ADDON_PREFS, { maxProbes: 10 }),
+        ]);
+        if (runRadar) {
+          await runUsenetDiscoveryRadar(config, env.ADDON_PREFS, { maxQueues: 1 });
+        }
+      })()
     );
   },
 };

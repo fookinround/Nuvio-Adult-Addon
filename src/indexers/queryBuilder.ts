@@ -97,7 +97,69 @@ const ADULT_SIGNAL_REGEX =
   /\b(xxx|milf|milfs|mature|granny|grannies|gilf|grandma|grandmas|cougar|cougars|bbw|busty|boobs|tits|titty|pussy|cock|dick|cunt|anal|creampie|blowjob|gangbang|threesome|orgy|lesbian|porn|nsfw|hardcore|brazzers|naughtyamerica|realitykings|score|scoreland|maturenl|maturexxx|pureplaymedia|laceystarr|auntjudys|myfriendshotmom|web[\s._-]*dl\.?xxx|xrated|adult)\b/i;
 
 function normalizeArticleTitle(title: string): string {
-  return title.trim().replace(/^(.+?),\s+(the|a|an)$/i, '$2 $1');
+  return title
+    .trim()
+    .replace(
+      /^(.+?),\s+(the|a|an)(\s+(?:(?:vol\.?|volume|part|pt\.?)\s*(?:\d+|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii|xiii|xiv|xv|xvi|xvii|xviii|xix|xx)|#\s*\d+|\d+|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii|xiii|xiv|xv|xvi|xvii|xviii|xix|xx))?$/i,
+      (_m, main: string, article: string, suffix?: string) => `${article} ${main}${suffix ?? ''}`
+    );
+}
+
+function normalizeDottedAcronyms(title: string): string {
+  return title.replace(/\b(?:[A-Za-z]\.){2,}[A-Za-z]?\.?/g, (match) => match.replace(/\./g, ''));
+}
+
+const ROMAN_TO_ARABIC: Record<string, number> = {
+  ii: 2,
+  iii: 3,
+  iv: 4,
+  v: 5,
+  vi: 6,
+  vii: 7,
+  viii: 8,
+  ix: 9,
+  x: 10,
+  xi: 11,
+  xii: 12,
+  xiii: 13,
+  xiv: 14,
+  xv: 15,
+  xvi: 16,
+  xvii: 17,
+  xviii: 18,
+  xix: 19,
+  xx: 20,
+};
+
+const ARABIC_TO_ROMAN: Record<number, string> = Object.fromEntries(
+  Object.entries(ROMAN_TO_ARABIC).map(([r, n]) => [n, r.toUpperCase()])
+);
+
+function romanToArabic(token: string): number | null {
+  return ROMAN_TO_ARABIC[token.toLowerCase()] ?? null;
+}
+
+function arabicToRoman(num: number): string | null {
+  return ARABIC_TO_ROMAN[num] ?? null;
+}
+
+function normalizeTrailingRomanVolume(clean: string): string {
+  return clean.replace(
+    /\s+(?:(?:vol|volume)\s+)?(ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii|xiii|xiv|xv|xvi|xvii|xviii|xix|xx)$/i,
+    (full, rom: string) => {
+      const n = romanToArabic(rom);
+      return n ? ` ${n}` : full;
+    }
+  );
+}
+
+function splitCamelStudio(studio: string): string {
+  return foldDiacritics(studio)
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-zA-Z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function shortTitleWords(title: string, performers?: string | string[], maxWords = 4): string {
@@ -187,6 +249,8 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
 
   const rawStudio = item.site?.name?.trim();
   const studioCompact = rawStudio ? compactStudioName(rawStudio) : undefined;
+  const studioSpaced = rawStudio ? splitCamelStudio(rawStudio) : undefined;
+  const studioAbbrevs = studioCompact ? STUDIO_ABBREVIATIONS[studioCompact.toLowerCase()] || [] : [];
   const rawNetwork = item.site?.network?.trim();
   const networkCompact = rawNetwork ? compactStudioName(rawNetwork) : undefined;
 
@@ -198,6 +262,10 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
   const secondPerformer = secondPerf ? pickBestNameForPerformer(secondPerf, item.title) : undefined;
 
   const shortDate = item.date ? item.date.slice(2).replace(/-/g, '.') : undefined; // YY.MM.DD
+  const dmyDate =
+    item.date && item.date.length >= 10
+      ? `${item.date.slice(8, 10)}.${item.date.slice(5, 7)}.${item.date.slice(0, 4)}`
+      : undefined; // DD.MM.YYYY
   const shortTitle = shortTitleWords(item.title, primaryPerformer);
 
   if (item.kind === 'scene') {
@@ -216,7 +284,26 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
       pushTo(wave1, `${primaryPerformer} ${shortTitle}`);
     }
 
-    // Wave 2: Broader cross-referenced, full-alias & archive fallbacks
+    // Wave 2: Canonical/co-star first, then spaced/abbreviated studio, DD.MM.YYYY, broad & archive fallbacks
+    if (
+      canonicalPerformer &&
+      primaryPerformer &&
+      canonicalPerformer.toLowerCase() !== primaryPerformer.toLowerCase()
+    ) {
+      pushTo(wave2, studioCompact ? `${studioCompact} ${canonicalPerformer}` : canonicalPerformer);
+    }
+    if (secondPerformer) {
+      pushTo(wave2, studioCompact ? `${studioCompact} ${secondPerformer}` : secondPerformer);
+    }
+    if (studioSpaced && primaryPerformer && studioSpaced.toLowerCase() !== (studioCompact || '').toLowerCase()) {
+      pushTo(wave2, `${studioSpaced} ${primaryPerformer}`);
+    }
+    if (studioAbbrevs[0] && shortDate) {
+      pushTo(wave2, `${studioAbbrevs[0]} ${shortDate}`);
+    }
+    if (dmyDate && primaryPerformer) {
+      pushTo(wave2, `${primaryPerformer} ${dmyDate}`);
+    }
     if (primaryPerformer && year) {
       pushTo(wave2, `${primaryPerformer} ${year}`);
     }
@@ -225,13 +312,6 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
     }
     if (primaryPerformer) {
       pushTo(wave2, primaryPerformer);
-    }
-    if (
-      canonicalPerformer &&
-      primaryPerformer &&
-      canonicalPerformer.toLowerCase() !== primaryPerformer.toLowerCase()
-    ) {
-      pushTo(wave2, studioCompact ? `${studioCompact} ${canonicalPerformer}` : canonicalPerformer);
     }
     // Search ALL known StashDB aliases & alternate spellings for lead female performer
     if (leadPerf?.aliases?.length) {
@@ -250,30 +330,30 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
     ) {
       pushTo(wave2, `${networkCompact} ${primaryPerformer}`);
     }
-    if (secondPerformer) {
-      pushTo(wave2, studioCompact ? `${studioCompact} ${secondPerformer}` : secondPerformer);
-    }
     if (studioCompact && shortTitle) {
       pushTo(wave2, `${studioCompact} ${shortTitle}`);
     } else if (shortTitle) {
       pushTo(wave2, shortTitle);
     }
   } else {
-    // Full Movies & JAV: lead with exact title, volume/number variants (Vol 8 / 08 / 8),
-    // apostrophe-stripped title, studio + title, and title + year
+    // Full Movies & JAV: normalize trailing articles (", The") & dotted acronyms ("M.I.L.F." -> "MILF")
+    // BEFORE cleaning, and expand Arabic <-> Roman <-> zero-padded <-> Vol/# volume variants
     const year = item.date?.slice(0, 4);
-    const cleanMovieTitle = foldDiacritics(item.title || '')
+    const articleFixed = normalizeArticleTitle(foldDiacritics(item.title || ''));
+    const acronymFixed = normalizeDottedAcronyms(articleFixed);
+    const cleanMovieTitle = acronymFixed
       .replace(/\.\.\./g, ' ')
       .replace(/['’`]/g, '')
-      .replace(/[^\w\s-]/g, ' ')
+      .replace(/[^\w\s#-]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
     if (cleanMovieTitle) {
       pushTo(wave1, cleanMovieTitle);
 
-      // Normalize trailing volume numbers: "MILF Jugs Vol 8" <-> "MILF Jugs 8" <-> "MILF Jugs 08"
-      const volMatch = cleanMovieTitle.match(/^(.*?)\s+(?:vol\.?|volume|#)?\s*0*(\d{1,2})$/i);
+      // Normalize trailing volume numbers (Arabic OR Roman II–XX)
+      const normalizedVolTitle = normalizeTrailingRomanVolume(cleanMovieTitle);
+      const volMatch = normalizedVolTitle.match(/^(.*?)\s+(?:vol\.?|volume|#)?\s*0*(\d{1,2})$/i);
       if (volMatch) {
         const base = volMatch[1].trim();
         const num = Number.parseInt(volMatch[2], 10);
@@ -281,9 +361,13 @@ export function buildSearchQueryWaves(item: NormalizedMediaItem): SearchQueryWav
           const plain = `${base} ${num}`;
           const padded = num < 10 ? `${base} 0${num}` : undefined;
           const withVol = `${base} Vol ${num}`;
+          const withHash = `${base} #${num}`;
+          const roman = arabicToRoman(num);
           pushTo(wave1, plain);
           if (padded) pushTo(wave1, padded);
           pushTo(wave2, withVol);
+          pushTo(wave2, withHash);
+          if (roman) pushTo(wave2, `${base} ${roman}`);
         }
       }
 
@@ -624,15 +708,17 @@ export function scoreCandidate(
 
   // ---- FULL MOVIE STRICT MATCHING ----
   if (item.kind === 'movie') {
-    const normalizedMovieTitle = normalizeArticleTitle(item.title || '');
-    const cleanMovie = cleanToken(normalizedMovieTitle)
-      .replace(/\b(vol|volume)\b/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const normalizedMovieTitle = normalizeDottedAcronyms(normalizeArticleTitle(item.title || ''));
+    const cleanMovie = normalizeTrailingRomanVolume(
+      cleanToken(normalizedMovieTitle)
+        .replace(/\b(vol|volume)\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
 
     // Strip dates, tech tags, and standalone 4-digit years BEFORE volume & title tokenizing
     // so month "09" in "22.09.2024" can never satisfy Volume "9"
-    const releaseWithoutDates = releaseTitle
+    const releaseWithoutDates = normalizeDottedAcronyms(releaseTitle)
       .replace(/\b\d{2,4}[.\-_\s]\d{2}[.\-_\s]\d{2,4}\b/g, ' ')
       .replace(
         /\b(2160p|1080p|720p|480p|360p|4k|uhd|x264|x265|h\.?264|h\.?265|hevc|avc|web[\s._-]*dl|webrip|dvdrip|bdrip|mp4|mkv|avi|wmv|mov)\b/gi,
@@ -640,10 +726,16 @@ export function scoreCandidate(
       )
       .replace(/\b(?:19\d{2}|20\d{2})\b/g, ' ');
 
-    const releaseTitleClean = cleanToken(releaseWithoutDates)
-      .replace(/\bvol(?:ume)?\s*0*(\d+)\b/g, 'vol $1')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const releaseTitleClean = normalizeTrailingRomanVolume(
+      cleanToken(releaseWithoutDates)
+        .replace(/\bvol(?:ume)?\s*0*(\d+)\b/g, 'vol $1')
+        .replace(/\bvol(?:ume)?\s+(ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii|xiii|xiv|xv|xvi|xvii|xviii|xix|xx)\b/gi, (_m, r: string) => {
+          const n = romanToArabic(r);
+          return n ? `vol ${n}` : _m;
+        })
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
     const relTokens = releaseTitleClean
       .split(' ')
       .map((t) => t.replace(/^0+(\d+)$/, '$1'))
@@ -883,11 +975,18 @@ const IPAD_RES_PREFERENCE: Record<IndexerResult['resolution'], number> = {
   SD: 1,
 };
 
-function providerRank(item: IndexerResult): number {
-  if (item.protocol !== 'easynews' && item.cached) return 4; // TorBox Cached (Australian CDN) #1
-  if (item.protocol === 'easynews') return 3; // Easynews (LAX) #2
-  if (item.protocol === 'torrent') return 2; // Real-Debrid / TorBox torrent #3
-  return 1; // Uncached Usenet NZB (only shown when 0 instant streams exist)
+function providerRank(item: IndexerResult, includeUncachedFallback = false): number {
+  if (item.fromMyCloud) return 5; // Already finished in user's personal TorBox Pro cloud #0
+  if (item.protocol === 'usenet' && item.cached) return 4; // TorBox Pro Usenet Cached #1
+  if (item.protocol === 'torrent' && item.cached) return 3.5; // TorBox Torrent Cached #2
+  if (item.protocol === 'easynews') return 3; // Easynews (LAX) #3
+  if (includeUncachedFallback) {
+    if (item.protocol === 'usenet') return 2.5; // Uncached NZB leads in Cache & Play (~30-90s)
+    if (item.protocol === 'torrent') return 1.5; // Uncached seeded torrent fallback
+    return 1;
+  }
+  if (item.protocol === 'torrent') return 2; // Real-Debrid / TorBox torrent #4
+  return 1;
 }
 
 function is1080pSweetSpot(item: IndexerResult): boolean {
@@ -903,9 +1002,8 @@ export function rankAndFilterResults(
   const minRank = opts.includeUncachedFallback ? 0 : (MIN_RES_RANK[config.minResolution] ?? 0);
   const maxBytes = config.maxSizeGb ? config.maxSizeGb * 1024 ** 3 : undefined;
 
-  // Deduplicate per provider/protocol so we keep one best copy per provider as instant backups
-  const seen = new Set<string>();
-  const filtered: IndexerResult[] = [];
+  // Deduplicate per provider/protocol, always preferring My Cloud / cached copies
+  const seen = new Map<string, IndexerResult>();
 
   for (const item of results) {
     // Hide uncached Usenet NZBs unless includeUncachedFallback is explicitly requested (0 instant streams)
@@ -918,13 +1016,34 @@ export function rankAndFilterResults(
     const dedupeKey = `${item.protocol}:${
       item.infoHash?.toLowerCase() || item.cacheHash?.toLowerCase() || cleanToken(item.title)
     }`;
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    filtered.push({
+    const candidate: IndexerResult = {
       ...item,
       isCompilation: Boolean(item.isCompilation || item.sizeBytes > 12 * 1024 ** 3),
-    });
+    };
+    const existing = seen.get(dedupeKey);
+    if (
+      !existing ||
+      providerRank(candidate, opts.includeUncachedFallback) >
+        providerRank(existing, opts.includeUncachedFallback)
+    ) {
+      seen.set(dedupeKey, candidate);
+    }
   }
+
+  const allValues = Array.from(seen.values());
+  const cloudTitleKeys = new Set<string>();
+  for (const r of allValues) {
+    if (r.fromMyCloud) {
+      const tKey = cleanToken(r.title);
+      if (tKey.length >= 6) cloudTitleKeys.add(`${r.protocol}:${tKey}`);
+    }
+  }
+  const filtered = allValues.filter((r) => {
+    if (r.fromMyCloud) return true;
+    const tKey = cleanToken(r.title);
+    if (tKey.length >= 6 && cloudTitleKeys.has(`${r.protocol}:${tKey}`)) return false;
+    return true;
+  });
 
   return filtered.sort((a, b) => {
     // 1. Keep compilations at the very bottom as a last-resort fallback
@@ -936,8 +1055,10 @@ export function rankAndFilterResults(
     const bConf = b.matchScore >= EXACT_MATCH_SCORE ? 2 : 1;
     if (aConf !== bConf) return bConf - aConf;
 
-    // 3. Within the same confidence tier: TorBox Cached #1 -> Easynews LAX #2 -> RD/Torrent #3 -> Uncached NZB #4
-    const provDiff = providerRank(b) - providerRank(a);
+    // 3. Within the same confidence tier: My Cloud -> TorBox Usenet -> TorBox Torrent -> Easynews LAX -> RD
+    const provDiff =
+      providerRank(b, opts.includeUncachedFallback) -
+      providerRank(a, opts.includeUncachedFallback);
     if (provDiff !== 0) return provDiff;
 
     // 4. Single-file releases ahead of split-scene packs

@@ -45,8 +45,8 @@ export function parseAddonId(id: string): ParsedAddonId | null {
   const parts = id.split(':');
   if (parts.length < 3) return null;
   const [source, kind, ...rest] = parts;
-  if (!['tpdb', 'stash', 'tmdb', 'nzb'].includes(source)) return null;
-  if (!['scene', 'movie', 'jav', 'performer', 'site'].includes(kind)) return null;
+  if (!['tpdb', 'stash', 'tmdb', 'nzb', 'tb'].includes(source)) return null;
+  if (!['scene', 'movie', 'jav', 'performer', 'site', 'usenet', 'torrent'].includes(kind)) return null;
   const rawId = rest.join(':');
   if (!rawId) return null;
   return { source: source as MetadataSource, kind: kind as MediaKind, rawId };

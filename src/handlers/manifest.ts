@@ -192,13 +192,19 @@ export function buildManifest(config: ResolvedConfig): Manifest {
     );
   }
 
-  // 3. Favorite Studios + Recently Watched at the very bottom of Home
+  // 3. Favorite Studios + My TorBox Cloud + Recently Watched at the very bottom of Home
   if (hasFavs) {
     catalogs.push(
       {
         type: 'series',
         id: 'stash-fav-studios',
         name: 'My Favorite Studios',
+        extra: [{ name: 'skip', isRequired: false }],
+      },
+      {
+        type: 'series',
+        id: 'tb-my-cloud',
+        name: 'My TorBox Cloud',
         extra: [{ name: 'skip', isRequired: false }],
       },
       {
@@ -287,23 +293,23 @@ export function buildManifest(config: ResolvedConfig): Manifest {
 
   return {
     id: 'com.nuvio.adult.addon',
-    version: '2.4.0',
+    version: '2.5.0',
     name: config.addonName,
     description:
-      'Personal streaming library with wide 16:9 Scenes (Series), portrait 2:3 Mature Full Movies (Movies), StashDB Favorites sync, and instant TorBox/Easynews LAX/Real-Debrid playback.',
+      'Personal streaming library with TorBox Pro Usenet-first (NZBFinder + NinjaCentral), wide 16:9 Scenes, portrait 2:3 Mature Full Movies, My TorBox Cloud, and Easynews LAX backup.',
     types: ['movie', 'series'],
-    idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:'],
+    idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:', 'tb:'],
     resources: [
       'catalog',
       {
         name: 'meta',
         types: ['movie', 'series'],
-        idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:'],
+        idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:', 'tb:'],
       },
       {
         name: 'stream',
         types: ['movie', 'series'],
-        idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:'],
+        idPrefixes: ['tpdb:', 'stash:', 'tmdb:', 'nzb:', 'tb:'],
       },
     ],
     catalogs,
