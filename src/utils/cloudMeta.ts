@@ -1,4 +1,4 @@
-import type { TorBoxCloudItem } from '../debrid/torbox';
+import { TorBoxClient, type TorBoxCloudItem } from '../debrid/torbox';
 import { getMinMatchScore, scoreCandidate } from '../indexers/queryBuilder';
 import {
   mediaItemToMetaPreview,
@@ -10,15 +10,34 @@ import { TpdbClient } from '../providers/tpdb';
 import type { ResolvedConfig } from '../types/config';
 import type { NormalizedMediaItem } from '../types/metadata';
 import type { MetaPreview } from '../types/stremio';
-import type { VerifiedLibrary, VerifiedSceneRecord } from './library';
-import type { VerifiedMovieRecord, VerifiedMoviesLibrary } from './moviesLibrary';
-import type { PlayableStreamEntry } from './playableIndex';
+import { loadVerifiedLibrary, type VerifiedLibrary, type VerifiedSceneRecord } from './library';
+import {
+  loadVerifiedMovies,
+  type VerifiedMovieRecord,
+  type VerifiedMoviesLibrary,
+} from './moviesLibrary';
+import { loadPlayableIndex, type PlayableStreamEntry } from './playableIndex';
 
 const CLOUD_META_CACHE_KEY = 'cloud_meta_cache_v1';
 const HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MISS_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const ISOLATE_TTL_MS = 45_000;
 const MAX_CACHE_ENTRIES = 600;
+
+const KNOWN_SCENE_STUDIO_REGEX =
+  /\b(50plusmilfs?|60plusmilfs?|40somethingmag|maturenl|mature4k|maturexxx|mature|auntjudysxxx|auntjudys|myfriendshotmom|privatesociety|xlgirls|povmasters|grandmams|cum4k|tutor4k|familyscrew|straplez|pornmegaload|scoreland|score|momsbangteens|momsteachsex|naughtyamerica|realitykings|brazzers|vixen|blacked|tushy|deeper|slayed|evilangel|puretaboo|adulttime|laceystarr|olderwomen|olderwomanfun|pureplaymedia|avalon|muchasexo|onlytaboo)\b/i;
+
+const UNWANTED_CLOUD_REGEX =
+  /(^|\b)(\[?pornhub\]?.*pack|manyvids|czechvr|virtualrealporn|sexlikereal|badoinkvr|wankzvr|vrbangers|vr180|vr360|180x180|oculus|quest)(\b|$)/i;
+
+const DVD_MOVIE_SIGNAL_REGEX =
+  /\b(dvd|dvdr|dvdrip|bdrip|vol\.?\s*\d+|volume\s*\d+|full\s*movie|split[\s._-]*scenes?)\b/i;
+
+export function isUnwantedCloudItem(name?: string): boolean {
+  if (!name) return true;
+  const decoded = decodeCloudName(name);
+  return UNWANTED_CLOUD_REGEX.test(decoded);
+}
 
 export interface CloudMetaCacheEntry {
   preview?: MetaPreview;
@@ -60,9 +79,13 @@ export function cleanCloudDisplayTitle(raw: string): string {
   const decoded = decodeCloudName(raw);
   const cleaned = decoded
     .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
-    .replace(/\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|HEVC|x264|x265|WEB-?DL|DVDRip|BDRip|REMASTERED|REQ|RQ)\b.*/i, '')
+    .replace(
+      /\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|HEVC|x264|x265|WEB-?DL|DVDRip|BDRip|REMASTERED|REQ|RQ)\b.*/i,
+      ''
+    )
     .replace(/[._]+/g, ' ')
     .replace(/\s+/g, ' ')
+    .replace(/\[$/, '')
     .trim();
   return cleaned || decoded || raw;
 }
@@ -70,82 +93,144 @@ export function cleanCloudDisplayTitle(raw: string): string {
 export interface ParsedCloudRelease {
   decoded: string;
   studio?: string;
+  performer?: string;
   date?: string; // YYYY-MM-DD
   cleanQuery: string;
   likelyMovie: boolean;
+}
+
+function normalizeDateParts(a: number, b: number, c: number): string | undefined {
+  // YYYY MM DD
+  if (a >= 1995 && a <= 2035 && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
+    return `${a}-${String(b).padStart(2, '0')}-${String(c).padStart(2, '0')}`;
+  }
+  // DD MM YYYY or MM DD YYYY
+  if (c >= 1995 && c <= 2035) {
+    if (a >= 1 && a <= 31 && b >= 1 && b <= 12) {
+      return `${c}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
+    }
+    if (a >= 1 && a <= 12 && b >= 1 && b <= 31) {
+      return `${c}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
+    }
+  }
+  // YY MM DD
+  if (a >= 0 && a <= 35 && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
+    return `${2000 + a}-${String(b).padStart(2, '0')}-${String(c).padStart(2, '0')}`;
+  }
+  return undefined;
 }
 
 export function parseCloudRelease(raw: string): ParsedCloudRelease {
   const decoded = decodeCloudName(raw);
   let date: string | undefined;
   let studio: string | undefined;
+  let performer: string | undefined;
 
-  // Match YY.MM.DD / YYYY.MM.DD (with spaces, dots, hyphens, underscores)
-  const ymd = decoded.match(/(?:^|[.\-\s_])(\d{2,4})[.\-\s_](\d{2})[.\-\s_](\d{2})(?:$|[.\-\s_])/);
-  if (ymd) {
-    let year = Number.parseInt(ymd[1], 10);
-    const month = Number.parseInt(ymd[2], 10);
-    const day = Number.parseInt(ymd[3], 10);
-    if (year < 100) year += 2000;
-    if (year >= 1995 && year <= 2035 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const prefix = decoded
-        .slice(0, ymd.index ?? 0)
-        .replace(/[\[\]()]/g, '')
-        .replace(/[._-]+/g, ' ')
-        .trim();
-      if (prefix && prefix.split(/\s+/).length <= 3 && prefix.length >= 3) {
-        studio = prefix;
-      }
-    }
+  // 1. Extract leading bracketed studio, e.g. "[MatureNL] Lucille L ...", "[50PlusMilfs] Kenzi Foxx ..."
+  const bracketStudioMatch = decoded.match(/^\[([A-Za-z0-9][A-Za-z0-9._\-\s]{2,28})\]\s*(.*)$/);
+  let body = decoded;
+  if (bracketStudioMatch) {
+    studio = bracketStudioMatch[1].replace(/[._-]+/g, ' ').trim();
+    body = bracketStudioMatch[2].trim();
   }
 
-  // Match DD.MM.YYYY
+  // 2. Extract parenthesized dates: "(26 12 12)", "(01 04 2026)", "(24 09 2020)", "(18851 11 13 2014)"
+  const parenDate = body.match(
+    /\((?:\d{3,6}[.\-\s_]+)?(\d{2,4})[.\-\s_](\d{2})[.\-\s_](\d{2,4})\)/
+  );
+  if (parenDate) {
+    date = normalizeDateParts(
+      Number.parseInt(parenDate[1], 10),
+      Number.parseInt(parenDate[2], 10),
+      Number.parseInt(parenDate[3], 10)
+    );
+  }
+
+  // 3. Match inline YY.MM.DD / YYYY.MM.DD / DD.MM.YYYY
   if (!date) {
-    const dmy = decoded.match(/(?:^|[.\-\s_])(\d{2})[.\-\s_](\d{2})[.\-\s_](20\d{2})(?:$|[.\-\s_])/);
-    if (dmy) {
-      const day = Number.parseInt(dmy[1], 10);
-      const month = Number.parseInt(dmy[2], 10);
-      const year = Number.parseInt(dmy[3], 10);
-      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-        date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const ymd = body.match(/(?:^|[.\-\s_(])(\d{2,4})[.\-\s_](\d{2})[.\-\s_](\d{2})(?:$|[.\-\s_)])/);
+    if (ymd) {
+      date = normalizeDateParts(
+        Number.parseInt(ymd[1], 10),
+        Number.parseInt(ymd[2], 10),
+        Number.parseInt(ymd[3], 10)
+      );
+      if (!studio) {
+        const prefix = body
+          .slice(0, ymd.index ?? 0)
+          .replace(/[\[\]()]/g, '')
+          .replace(/[._-]+/g, ' ')
+          .trim();
+        if (prefix && prefix.split(/\s+/).length <= 3 && prefix.length >= 3) {
+          studio = prefix;
+        }
       }
     }
   }
 
-  // Handle "Studio - Performer - Title" format when no date stamp exists
-  if (!studio && decoded.includes(' - ')) {
-    const first = decoded.split(' - ')[0].trim();
-    if (first.length >= 3 && first.split(/\s+/).length <= 3) {
-      studio = first;
+  if (!date) {
+    const dmy = body.match(/(?:^|[.\-\s_(])(\d{2})[.\-\s_](\d{2})[.\-\s_](199\d|20\d{2})(?:$|[.\-\s_)])/);
+    if (dmy) {
+      date = normalizeDateParts(
+        Number.parseInt(dmy[1], 10),
+        Number.parseInt(dmy[2], 10),
+        Number.parseInt(dmy[3], 10)
+      );
     }
   }
 
-  const withoutDates = decoded
+  // 4. Parse "Studio - Performer - Title" or "Performer - Title"
+  const dashParts = body
+    .split(/\s+-\s+/)
+    .map((p) => p.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').trim())
+    .filter(Boolean);
+
+  if (dashParts.length >= 2) {
+    if (!studio && dashParts[0].split(/\s+/).length <= 3 && dashParts[0].length >= 3) {
+      studio = dashParts[0];
+      const maybePerf = dashParts[1].split(',')[0].trim();
+      if (maybePerf && maybePerf.split(/\s+/).length <= 4 && maybePerf.length >= 3) {
+        performer = maybePerf;
+      }
+    } else if (studio && dashParts[0].split(/\s+/).length <= 4 && dashParts[0].length >= 3) {
+      performer = dashParts[0].split(',')[0].trim();
+    }
+  }
+
+  const withoutDates = body
     .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
+    .replace(/\([^)]*\)/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\b\d{2,4}[.\-\s_]\d{2}[.\-\s_]\d{2,4}\b/g, ' ')
     .replace(
-      /\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|AVI|WMV|HEVC|x264|x265|H\.?264|H\.?265|WEB[\s._-]*DL|WEBRip|DVDRip|DVDR|BDRip|XviD|FullHD|REMASTERED|Split[\s._-]*Scenes?|P2P|WRB|KTR|XC|XVX|IEVA|REQ|RQ)\b.*/i,
+      /\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|AVI|WMV|HEVC|x264|x265|H\.?264|H\.?265|WEB[\s._-]*DL|WEBRip|DVDRip|DVDR|BDRip|XviD|FullHD|REMASTERED|Split[\s._-]*Scenes?|P2P|WRB|KTR|XC|XVX|IEVA|REQ|RQ|XLeech|SPANISH)\b.*/i,
       ' '
     )
     .replace(/\b(199\d|20[0-3]\d)\b/g, ' ')
     .replace(/[._\-]+/g, ' ')
+    .replace(/\[/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
   let cleanQuery = withoutDates;
   if (studio && cleanQuery.toLowerCase().startsWith(studio.toLowerCase())) {
     const stripped = cleanQuery.slice(studio.length).trim();
-    if (stripped.length >= 4) cleanQuery = stripped;
+    if (stripped.length >= 3) cleanQuery = stripped;
   }
 
-  // Keep up to 6 meaningful tokens for StashDB / TPDB lookup
-  cleanQuery = cleanQuery.split(/\s+/).slice(0, 6).join(' ').trim();
-  const hasDvdSignal = /\b(dvd|dvdr|dvdrip|bdrip|vol\.?|volume|full\s*movie)\b/i.test(decoded);
-  const likelyMovie = !date || hasDvdSignal;
+  // Prefer focused performer name for "Studio - Performer - long description" filenames
+  if (performer && cleanQuery.length > 28) {
+    cleanQuery = performer;
+  } else {
+    cleanQuery = cleanQuery.split(/\s+/).slice(0, 5).join(' ').trim();
+  }
 
-  return { decoded, studio, date, cleanQuery, likelyMovie };
+  const hasDvdSignal = DVD_MOVIE_SIGNAL_REGEX.test(decoded);
+  const hasKnownSceneStudio =
+    KNOWN_SCENE_STUDIO_REGEX.test(studio || '') || KNOWN_SCENE_STUDIO_REGEX.test(decoded);
+  const likelyMovie = hasDvdSignal || (!date && !hasKnownSceneStudio);
+
+  return { decoded, studio, performer, date, cleanQuery, likelyMovie };
 }
 
 export async function loadCloudMetaCache(
@@ -200,6 +285,24 @@ export async function saveCloudMetaCache(
   }
 }
 
+export async function resetCloudMetaMisses(kv: KVNamespace | undefined): Promise<number> {
+  if (!kv) return 0;
+  const cur = await loadCloudMetaCache(kv, { bypassCache: true });
+  let cleared = 0;
+  const kept: Record<string, CloudMetaCacheEntry> = {};
+  for (const [k, v] of Object.entries(cur.entries)) {
+    if (v?.resolvedFrom === 'miss') {
+      cleared++;
+      continue;
+    }
+    kept[k] = v;
+  }
+  const next: CloudMetaCacheStore = { entries: kept, updatedAt: Date.now() };
+  await kv.put(CLOUD_META_CACHE_KEY, JSON.stringify(next));
+  isolateCache = { kv, data: next, loadedAt: Date.now() };
+  return cleared;
+}
+
 function sceneRecordToMediaItem(s: VerifiedSceneRecord): NormalizedMediaItem {
   return {
     id: s.rawId,
@@ -231,6 +334,10 @@ function movieRecordToMediaItem(m: VerifiedMovieRecord): NormalizedMediaItem {
   };
 }
 
+function compactStudio(str?: string): string {
+  return (str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
 function isDateClose(a?: string, b?: string, maxDays = 10): boolean {
   if (!a || !b || a.length < 10 || b.length < 10) return false;
   const tA = Date.parse(`${a.slice(0, 10)}T00:00:00Z`);
@@ -252,6 +359,7 @@ export interface LocalCloudMatch {
  * 1) `playable_index_v2` exact `torboxId` mapping
  * 2) Normalized title key matching against KV movies & scenes
  * 3) Strict `scoreCandidate` matching on date-close scenes (handles Studio+Date+Performer!)
+ * 4) Tighter scoreCandidate fallback for undated movies
  */
 export function matchCloudItemLocally(
   item: TorBoxCloudItem,
@@ -339,7 +447,7 @@ export function matchCloudItemLocally(
     for (const s of sceneLib.scenes) {
       if (!s.preview.poster && !s.preview.background) continue;
       if (!isDateClose(parsed.date, s.date, 10)) continue;
-      const sc = scoreCandidate(decodedName, sceneRecordToMediaItem(s));
+      const sc = scoreCandidate(parsed.decoded, sceneRecordToMediaItem(s));
       if (sc >= 55 && sc > bestScore) {
         bestScore = sc;
         bestScene = s;
@@ -386,7 +494,8 @@ export function matchCloudItemLocally(
 
 /**
  * Looks up real metadata & artwork for an unmatched TorBox Cloud release via StashDB / ThePornDB.
- * Uses strict `scoreCandidate` verification so we never attach the wrong thumbnail.
+ * Searches BOTH StashDB scenes AND TPDB scenes for studio releases (never misrouting dateless
+ * Score/MatureNL/MyFriendsHotMom scenes into Movies!).
  */
 export async function resolveCloudItemRemote(
   config: ResolvedConfig,
@@ -394,28 +503,53 @@ export async function resolveCloudItemRemote(
 ): Promise<CloudMetaCacheEntry> {
   const now = Date.now();
   const parsed = parseCloudRelease(item.name);
-  if (parsed.cleanQuery.length < 3) {
+  if (parsed.cleanQuery.length < 3 && !parsed.performer) {
     return { resolvedFrom: 'miss', updatedAt: now };
   }
 
   const stash = new StashDbClient(config.stashdbUrl, config.stashdbApiKey);
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
 
-  // Build focused query variants: e.g. "Studio Performer", "Performer", "Clean title"
+  // Build focused query variants: "Studio Performer", "Performer", "Clean title", "Studio Date"
   const queries: string[] = [];
+  const pushQ = (q?: string) => {
+    const t = (q || '').replace(/\s+/g, ' ').trim();
+    if (t.length >= 3 && !queries.includes(t)) queries.push(t);
+  };
+  if (parsed.studio && parsed.performer) pushQ(`${parsed.studio} ${parsed.performer}`);
+  if (parsed.performer) pushQ(parsed.performer);
   if (parsed.studio && parsed.cleanQuery) {
-    queries.push(`${parsed.studio} ${parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ')}`);
+    pushQ(`${parsed.studio} ${parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ')}`);
   }
-  queries.push(parsed.cleanQuery);
-  const shortQ = parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ');
-  if (shortQ.length >= 4 && !queries.includes(shortQ)) queries.push(shortQ);
+  pushQ(parsed.cleanQuery);
+  const first2 = parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ');
+  if (first2.length >= 4) pushQ(first2);
+
+  const releaseCompactStudio = compactStudio(parsed.studio);
 
   const pickBest = (hits: NormalizedMediaItem[]): NormalizedMediaItem | null => {
     let best: NormalizedMediaItem | null = null;
     let bestScore = 0;
     for (const h of hits) {
       if (!h.poster && !h.background) continue;
-      const sc = scoreCandidate(parsed.decoded, h);
+      let sc = scoreCandidate(parsed.decoded, h);
+      // Strong studio + date (±7d) tiebreaker for single-name releases (e.g. "AuntJudysXXX 26 10 27 Molly")
+      if (
+        sc < getMinMatchScore(h) &&
+        h.kind === 'scene' &&
+        parsed.date &&
+        isDateClose(parsed.date, h.date, 7) &&
+        releaseCompactStudio.length >= 4
+      ) {
+        const hitStudio = compactStudio(h.site?.name);
+        if (hitStudio && (hitStudio.includes(releaseCompactStudio) || releaseCompactStudio.includes(hitStudio))) {
+          const firstToken = (parsed.performer || parsed.cleanQuery).toLowerCase().split(/\s+/)[0];
+          const namesHay = [h.title, ...h.performers.map((p) => p.name)].join(' ').toLowerCase();
+          if (firstToken && firstToken.length >= 3 && namesHay.includes(firstToken)) {
+            sc = 62;
+          }
+        }
+      }
       if (sc >= getMinMatchScore(h) && sc > bestScore) {
         bestScore = sc;
         best = h;
@@ -424,39 +558,14 @@ export async function resolveCloudItemRemote(
     return best;
   };
 
-  // Try StashDB scenes first when release has a scene date
-  if (stash.isConfigured && !parsed.likelyMovie) {
+  // Explicit DVD/movie releases try TPDB movies first
+  if (parsed.likelyMovie && tpdb.isConfigured) {
     for (const q of queries.slice(0, 2)) {
-      const hits = await stash.listScenes({ q, perPage: 8 }).catch(() => []);
+      const hits = await tpdb.listMovies({ q, perPage: 8 }).catch(() => []);
       const match = pickBest(hits);
       if (match) {
         return {
-          preview: { ...mediaItemToMetaPreview(match), type: 'series', posterShape: 'landscape' },
-          cast: match.performers.map((p) => p.name),
-          director: match.site?.name ? [match.site.name] : undefined,
-          releaseDate: match.date,
-          resolvedFrom: 'stash',
-          updatedAt: now,
-        };
-      }
-    }
-  }
-
-  // Try ThePornDB (movies if likelyMovie, else scenes)
-  if (tpdb.isConfigured) {
-    for (const q of queries.slice(0, 2)) {
-      const hits = parsed.likelyMovie
-        ? await tpdb.listMovies({ q, perPage: 8 }).catch(() => [])
-        : await tpdb.listScenes({ q, perPage: 8 }).catch(() => []);
-      const match = pickBest(hits);
-      if (match) {
-        const isMovie = match.kind === 'movie';
-        return {
-          preview: {
-            ...mediaItemToMetaPreview(match),
-            type: isMovie ? 'movie' : 'series',
-            posterShape: isMovie ? 'poster' : 'landscape',
-          },
+          preview: { ...mediaItemToMetaPreview(match), type: 'movie', posterShape: 'poster' },
           cast: match.performers.map((p) => p.name),
           director: match.site?.name ? [match.site.name] : undefined,
           releaseDate: match.date,
@@ -465,9 +574,12 @@ export async function resolveCloudItemRemote(
         };
       }
     }
-    // Secondary fallback: if scene had no TPDB scene hit, try StashDB (or vice versa)
-    if (stash.isConfigured && parsed.likelyMovie) {
-      const hits = await stash.listScenes({ q: queries[0], perPage: 8 }).catch(() => []);
+  }
+
+  // Scene search: try StashDB first
+  if (stash.isConfigured) {
+    for (const q of queries.slice(0, 3)) {
+      const hits = await stash.listScenes({ q, perPage: 10 }).catch(() => []);
       const match = pickBest(hits);
       if (match) {
         return {
@@ -482,5 +594,134 @@ export async function resolveCloudItemRemote(
     }
   }
 
+  // Scene search fallback: try ThePornDB scenes (covers Mature4K, MatureNL, GrandMams, etc.)
+  if (tpdb.isConfigured) {
+    for (const q of queries.slice(0, 3)) {
+      const hits = await tpdb.listScenes({ q, perPage: 10 }).catch(() => []);
+      const match = pickBest(hits);
+      if (match) {
+        return {
+          preview: { ...mediaItemToMetaPreview(match), type: 'series', posterShape: 'landscape' },
+          cast: match.performers.map((p) => p.name),
+          director: match.site?.name ? [match.site.name] : undefined,
+          releaseDate: match.date,
+          resolvedFrom: 'tpdb',
+          updatedAt: now,
+        };
+      }
+    }
+  }
+
   return { resolvedFrom: 'miss', updatedAt: now };
+}
+
+export interface CloudBackfillResult {
+  totalCloud: number;
+  skippedUnwanted: number;
+  alreadyResolved: number;
+  processed: number;
+  newlyMatched: number;
+  newlyMissed: number;
+  remaining: number;
+}
+
+/**
+ * Batch backfill for unmatched TorBox Cloud items across all pages (run via admin endpoint or cron).
+ */
+export async function backfillCloudMetadata(
+  config: ResolvedConfig,
+  kv: KVNamespace | undefined,
+  opts: { limit?: number; reset?: boolean } = {}
+): Promise<CloudBackfillResult> {
+  const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
+  if (!kv || !torbox.isConfigured) {
+    return {
+      totalCloud: 0,
+      skippedUnwanted: 0,
+      alreadyResolved: 0,
+      processed: 0,
+      newlyMatched: 0,
+      newlyMissed: 0,
+      remaining: 0,
+    };
+  }
+
+  if (opts.reset) {
+    await resetCloudMetaMisses(kv);
+  }
+
+  const [cloudItems, sceneLib, moviesLib, playableIdx, metaCache] = await Promise.all([
+    torbox.getMyCloudItems().catch(() => []),
+    loadVerifiedLibrary(kv),
+    loadVerifiedMovies(kv),
+    loadPlayableIndex(kv),
+    loadCloudMetaCache(kv, { bypassCache: Boolean(opts.reset) }),
+  ]);
+
+  const torboxIdMap = new Map<number, string>();
+  for (const [mediaId, list] of Object.entries(playableIdx.entries)) {
+    for (const e of list) {
+      if (e.torboxId) torboxIdMap.set(e.torboxId, mediaId);
+    }
+  }
+
+  const now = Date.now();
+  let skippedUnwanted = 0;
+  let alreadyResolved = 0;
+  const todo: Array<{ item: TorBoxCloudItem; tbKey: string }> = [];
+
+  for (const item of cloudItems) {
+    if (isUnwantedCloudItem(item.name)) {
+      skippedUnwanted++;
+      continue;
+    }
+    const tbKey = `tb:${item.protocol}:${item.id}`;
+    const local = matchCloudItemLocally(item, sceneLib, moviesLib, playableIdx.entries, torboxIdMap);
+    if (local) {
+      alreadyResolved++;
+      continue;
+    }
+    const cached = metaCache.entries[tbKey];
+    if (cached) {
+      const ttl = cached.resolvedFrom === 'miss' ? MISS_TTL_MS : HIT_TTL_MS;
+      if (now - cached.updatedAt <= ttl) {
+        alreadyResolved++;
+        continue;
+      }
+    }
+    todo.push({ item, tbKey });
+  }
+
+  const limit = Math.min(25, Math.max(1, opts.limit ?? 15));
+  const batch = todo.slice(0, limit);
+  const updates: Record<string, CloudMetaCacheEntry> = {};
+  let newlyMatched = 0;
+  let newlyMissed = 0;
+
+  // Run in gentle chunks of 4 to stay well inside Cloudflare Workers subrequest limits
+  for (let i = 0; i < batch.length; i += 4) {
+    const chunk = batch.slice(i, i + 4);
+    await Promise.all(
+      chunk.map(async ({ item, tbKey }) => {
+        const res = await resolveCloudItemRemote(config, item);
+        updates[tbKey] = res;
+        if (res.preview) newlyMatched++;
+        else newlyMissed++;
+      })
+    );
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await saveCloudMetaCache(kv, updates);
+  }
+
+  return {
+    totalCloud: cloudItems.length,
+    skippedUnwanted,
+    alreadyResolved,
+    processed: batch.length,
+    newlyMatched,
+    newlyMissed,
+    remaining: Math.max(0, todo.length - batch.length),
+  };
 }

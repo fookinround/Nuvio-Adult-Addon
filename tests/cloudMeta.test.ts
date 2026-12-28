@@ -50,7 +50,9 @@ describe('cloudMeta metadata enrichment', () => {
     expect(decodeCloudName('100% Real MILF')).toBe('100% Real MILF');
   });
 
-  it('parses Studio + YY MM DD + Performer and Studio - Performer - Title release formats', () => {
+  it('parses [Studio] brackets, parenthesized dates, and keeps dateless studio scenes out of Movies', async () => {
+    const { isUnwantedCloudItem } = await import('../src/utils/cloudMeta');
+
     const p1 = parseCloudRelease('MatureNL%2026%2012%2006%20Lacey%20Starr%20British%20GILF%20Takes%20BBC');
     expect(p1.studio).toBe('MatureNL');
     expect(p1.date).toBe('2026-12-06');
@@ -59,7 +61,30 @@ describe('cloudMeta metadata enrichment', () => {
 
     const p2 = parseCloudRelease('50PlusMilfs - Susanna Glam - Wife and mom Susanna Glam, 56, does her first DP');
     expect(p2.studio).toBe('50PlusMilfs');
-    expect(p2.likelyMovie).toBe(true);
+    expect(p2.performer).toBe('Susanna Glam');
+    expect(p2.likelyMovie).toBe(false);
+
+    const p3 = parseCloudRelease('[PrivateSociety] Daisy Stone Professional Cum Extractor (26 12 12)[');
+    expect(p3.studio).toBe('PrivateSociety');
+    expect(p3.date).toBe('2026-12-12');
+    expect(p3.likelyMovie).toBe(false);
+
+    const p4 = parseCloudRelease('MatureNL - Tallulah Tease (01 04 2026)');
+    expect(p4.studio).toBe('MatureNL');
+    expect(p4.date).toBe('2026-04-01');
+    expect(p4.performer).toBe('Tallulah Tease');
+    expect(p4.likelyMovie).toBe(false);
+
+    const p5 = parseCloudRelease('[MyFriendsHotMom] Diamond Jackson (18851 11 13 2014)');
+    expect(p5.studio).toBe('MyFriendsHotMom');
+    expect(p5.date).toBe('2014-11-13');
+    expect(p5.likelyMovie).toBe(false);
+
+    expect(isUnwantedCloudItem('[Pornhub]HottiesTwo (21 videos) Pack 2024-2025')).toBe(true);
+    expect(isUnwantedCloudItem('ManyVids 2026 IsiahMaxWellXXX Momma Bombshell')).toBe(true);
+    expect(isUnwantedCloudItem('Anna De Ville (CzechVR Fetish 137)')).toBe(true);
+    expect(isUnwantedCloudItem('MatureNL 26 12 06 Lacey Starr')).toBe(false);
+    expect(isUnwantedCloudItem('Mature4K 26 12 11 Giulia Diamond')).toBe(false);
   });
 
   it('matches cloud items locally via playable_index_v2 torboxId and Studio+Date+Performer', () => {

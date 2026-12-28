@@ -30,6 +30,7 @@ import {
   revalidateLegacyMovies,
   runMovieHarvest,
 } from './utils/moviesLibrary';
+import { backfillCloudMetadata } from './utils/cloudMeta';
 import { runDailyCloudRetention, runOpenConnectPrewarm } from './utils/openConnect';
 import { evictIndexedStreams } from './utils/playableIndex';
 import {
@@ -589,6 +590,16 @@ app.post('/:config/admin/cloud-retention', async (c) => {
   return c.json({ ok: true, ...res });
 });
 
+app.post('/:config/admin/backfill-cloud-meta', async (c) => {
+  const auth = getAuthorizedConfig(c, c.req.param('config'));
+  if (!auth) return c.json({ error: 'Unauthorized' }, 401);
+  const limitParam = Number.parseInt(c.req.query('limit') || '15', 10);
+  const limit = Number.isFinite(limitParam) ? Math.min(25, Math.max(1, limitParam)) : 15;
+  const reset = c.req.query('reset') === '1';
+  const res = await backfillCloudMetadata(auth.config, c.env.ADDON_PREFS, { limit, reset });
+  return c.json({ ok: true, ...res });
+});
+
 export default {
   fetch: app.fetch,
   request: app.request.bind(app),
@@ -598,6 +609,7 @@ export default {
     const tick5 = Math.floor(nowDate.getTime() / (5 * 60_000));
     const runRadar = tick5 % 3 === 0;
     const runOpenConnect = tick5 % 3 === 1;
+    const runCloudBackfill = tick5 % 3 === 2;
     const runRetention = nowDate.getUTCHours() === 17 && nowDate.getUTCMinutes() < 5; // 03:00 AEST daily
     ctx.waitUntil(
       (async () => {
@@ -609,6 +621,8 @@ export default {
           await runUsenetDiscoveryRadar(config, env.ADDON_PREFS, { maxQueues: 1 });
         } else if (runOpenConnect) {
           await runOpenConnectPrewarm(config, env.ADDON_PREFS, { maxUpgrades: 1 });
+        } else if (runCloudBackfill) {
+          await backfillCloudMetadata(config, env.ADDON_PREFS, { limit: 6 });
         }
         if (runRetention) {
           await runDailyCloudRetention(config, env.ADDON_PREFS);

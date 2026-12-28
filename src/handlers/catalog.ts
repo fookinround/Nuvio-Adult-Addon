@@ -5,6 +5,7 @@ import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
 import {
   cleanCloudDisplayTitle,
+  isUnwantedCloudItem,
   loadCloudMetaCache,
   matchCloudItemLocally,
   resolveCloudItemRemote,
@@ -103,7 +104,8 @@ export async function handleCatalog(
     }
 
     const start = extra.skip;
-    const pageItems = cloudItems.slice(start, start + HUB_PAGE_SIZE);
+    const filteredCloud = cloudItems.filter((item) => !isUnwantedCloudItem(item.name));
+    const pageItems = filteredCloud.slice(start, start + HUB_PAGE_SIZE);
     const now = Date.now();
     const MISS_TTL_MS = 24 * 60 * 60 * 1000;
     const HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
