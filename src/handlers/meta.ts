@@ -3,8 +3,16 @@ import { formatBytes, parseReleaseInfo } from '../indexers/queryBuilder';
 import { MetadataService, normalizeMovieTitleKey } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaDetail } from '../types/stremio';
+import {
+  cleanCloudDisplayTitle,
+  loadCloudMetaCache,
+  matchCloudItemLocally,
+  resolveCloudItemRemote,
+  saveCloudMetaCache,
+} from '../utils/cloudMeta';
 import { isTorboxOrEasynewsScene, loadVerifiedLibrary } from '../utils/library';
 import { isTorboxOrEasynewsMovie, loadVerifiedMovies } from '../utils/moviesLibrary';
+import { loadPlayableIndex } from '../utils/playableIndex';
 
 function normalizeTitleLookup(title?: string): string {
   return normalizeMovieTitleKey(title || '');
@@ -23,27 +31,85 @@ export async function handleMeta(
     const torboxId = Number.parseInt(tbMatch[2], 10);
     const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
     if (!torbox.isConfigured || !Number.isFinite(torboxId)) return { meta: null };
-    const cloudItems = await torbox.getMyCloudItems().catch(() => []);
+    const [cloudItems, sceneLib, moviesLib, playableIdx, metaCache] = await Promise.all([
+      torbox.getMyCloudItems().catch(() => []),
+      loadVerifiedLibrary(kv),
+      loadVerifiedMovies(kv),
+      loadPlayableIndex(kv),
+      loadCloudMetaCache(kv),
+    ]);
     const found = cloudItems.find((item) => item.protocol === proto && item.id === torboxId);
     if (!found) return { meta: null };
     const info = parseReleaseInfo(found.name);
     const protoLabel = proto === 'usenet' ? 'Usenet' : 'Torrent';
-    const displayName = found.name
-      .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
-      .replace(/[._]+/g, ' ')
-      .trim();
+    const tbKey = `tb:${proto}:${found.id}`;
+    const displayName = cleanCloudDisplayTitle(found.name);
+
+    let enriched = matchCloudItemLocally(found, sceneLib, moviesLib, playableIdx.entries);
+    if (!enriched) {
+      const cached = metaCache.entries[tbKey];
+      if (cached?.preview) {
+        enriched = {
+          type: cached.preview.type === 'movie' ? 'movie' : 'scene',
+          preview: cached.preview,
+          cast: cached.cast,
+          director: cached.director,
+          releaseDate: cached.releaseDate,
+        };
+      } else {
+        const remote = await resolveCloudItemRemote(config, found);
+        await saveCloudMetaCache(kv, { [tbKey]: remote });
+        if (remote.preview) {
+          enriched = {
+            type: remote.preview.type === 'movie' ? 'movie' : 'scene',
+            preview: remote.preview,
+            cast: remote.cast,
+            director: remote.director,
+            releaseDate: remote.releaseDate,
+          };
+        }
+      }
+    }
+
+    if (enriched) {
+      const p = enriched.preview;
+      const released = enriched.releaseDate ? `${enriched.releaseDate}T00:00:00.000Z` : undefined;
+      return {
+        meta: {
+          ...p,
+          id: tbKey,
+          type: 'series',
+          posterShape: p.posterShape || 'landscape',
+          released,
+          cast: enriched.cast?.length ? enriched.cast : undefined,
+          director: enriched.director?.length ? enriched.director : undefined,
+          description: `${p.description || ''}\n\n☁️ TorBox Cloud (${protoLabel}) · ${info.resolution} · ${formatBytes(found.sizeBytes)}`.trim(),
+          videos: [
+            {
+              id: tbKey,
+              title: `Play from TorBox Cloud — ${p.name}`,
+              season: 1,
+              episode: 1,
+              released: released || found.updatedAt || undefined,
+              thumbnail: p.poster || p.background,
+            },
+          ],
+        },
+      };
+    }
+
     return {
       meta: {
-        id: `tb:${proto}:${found.id}`,
+        id: tbKey,
         type: 'series',
         name: displayName,
         posterShape: 'landscape',
-        description: `☁️ TorBox Cloud (${protoLabel})\nResolution: ${info.resolution}\nSize: ${formatBytes(found.sizeBytes)}\nFilename: ${found.name}`,
+        description: `☁️ TorBox Cloud (${protoLabel})\nResolution: ${info.resolution}\nSize: ${formatBytes(found.sizeBytes)}\nFilename: ${displayName}`,
         genres: ['TorBox Cloud', protoLabel, info.resolution],
         releaseInfo: found.updatedAt ? found.updatedAt.slice(0, 10) : undefined,
         videos: [
           {
-            id: `tb:${proto}:${found.id}`,
+            id: tbKey,
             title: `Play from TorBox Cloud — ${displayName}`,
             season: 1,
             episode: 1,

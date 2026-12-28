@@ -1,8 +1,17 @@
 import { TorBoxClient } from '../debrid/torbox';
 import { formatBytes, parseReleaseInfo } from '../indexers/queryBuilder';
-import { MetadataService, normalizeMovieTitleKey, normalizeSceneDedupKey } from '../providers/metadata';
+import { MetadataService } from '../providers/metadata';
 import type { ResolvedConfig } from '../types/config';
 import type { MetaPreview } from '../types/stremio';
+import {
+  cleanCloudDisplayTitle,
+  loadCloudMetaCache,
+  matchCloudItemLocally,
+  resolveCloudItemRemote,
+  saveCloudMetaCache,
+  type CloudMetaCacheEntry,
+} from '../utils/cloudMeta';
+import { loadPlayableIndex } from '../utils/playableIndex';
 import {
   filterLibraryToTorboxOrEasynews,
   getRecentWatchedIds30d,
@@ -59,16 +68,6 @@ function asSeriesScenePreviews(metas: MetaPreview[]): MetaPreview[] {
   }));
 }
 
-function cleanCloudDisplayTitle(raw: string): string {
-  const cleaned = raw
-    .replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '')
-    .replace(/\b(XXX|1080p|2160p|720p|480p|4K|UHD|MP4|MKV|HEVC|x264|x265|WEB-?DL|DVDRip|BDRip)\b.*/i, '')
-    .replace(/[._]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleaned || raw;
-}
-
 export async function handleCatalog(
   config: ResolvedConfig,
   type: string,
@@ -86,69 +85,86 @@ export async function handleCatalog(
   if (isSceneType && catalogId === 'tb-my-cloud') {
     const torbox = new TorBoxClient(config.torboxBaseUrl, config.torboxApiKey);
     if (!torbox.isConfigured) return { metas: [] };
-    const [cloudItems, sceneLib, moviesLib] = await Promise.all([
+    const [cloudItems, sceneLib, moviesLib, playableIdx, metaCache] = await Promise.all([
       torbox.getMyCloudItems().catch(() => []),
       loadVerifiedLibrary(kv),
       loadVerifiedMovies(kv),
+      loadPlayableIndex(kv),
+      loadCloudMetaCache(kv),
     ]);
     if (cloudItems.length === 0) return { metas: [] };
 
+    // Build reverse torboxId -> mediaId lookup from playable_index_v2
+    const torboxIdMap = new Map<number, string>();
+    for (const [mediaId, list] of Object.entries(playableIdx.entries)) {
+      for (const e of list) {
+        if (e.torboxId) torboxIdMap.set(e.torboxId, mediaId);
+      }
+    }
+
+    const start = extra.skip;
+    const pageItems = cloudItems.slice(start, start + HUB_PAGE_SIZE);
+    const now = Date.now();
+    const MISS_TTL_MS = 24 * 60 * 60 * 1000;
+    const HIT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+    const MAX_REMOTE_LOOKUPS_PER_REQ = 8;
+
+    const localResults = pageItems.map((item) => {
+      const tbKey = `tb:${item.protocol}:${item.id}`;
+      const local = matchCloudItemLocally(item, sceneLib, moviesLib, playableIdx.entries, torboxIdMap);
+      if (local) return { item, tbKey, preview: local.preview };
+
+      const cached = metaCache.entries[tbKey];
+      if (cached) {
+        const ttl = cached.resolvedFrom === 'miss' ? MISS_TTL_MS : HIT_TTL_MS;
+        if (now - cached.updatedAt <= ttl) {
+          return { item, tbKey, preview: cached.preview || null, cacheFresh: true };
+        }
+      }
+      return { item, tbKey, preview: null as MetaPreview | null, cacheFresh: false };
+    });
+
+    // Lazily enrich up to 8 unmatched & uncached cloud cards via StashDB / TPDB
+    const needRemote = localResults.filter((r) => !r.preview && !r.cacheFresh).slice(0, MAX_REMOTE_LOOKUPS_PER_REQ);
+    if (needRemote.length > 0) {
+      const cacheUpdates: Record<string, CloudMetaCacheEntry> = {};
+      await Promise.all(
+        needRemote.map(async (entry) => {
+          const resolved = await resolveCloudItemRemote(config, entry.item);
+          cacheUpdates[entry.tbKey] = resolved;
+          if (resolved.preview) {
+            entry.preview = resolved.preview;
+          }
+        })
+      );
+      await saveCloudMetaCache(kv, cacheUpdates);
+    }
+
     const metas: MetaPreview[] = [];
     const seenMetaIds = new Set<string>();
-    for (const item of cloudItems) {
-      const displayTitle = cleanCloudDisplayTitle(item.name);
-      const sceneKey = normalizeSceneDedupKey(displayTitle);
-      const movieKey = normalizeMovieTitleKey(displayTitle);
-      const matchedMovie =
-        movieKey.length >= 6
-          ? moviesLib.movies.find((m) => {
-              const mk = normalizeMovieTitleKey(m.preview.name);
-              return mk.length >= 6 && (movieKey.includes(mk) || mk.includes(movieKey));
-            })
-          : undefined;
-      const matchedScene =
-        !matchedMovie && sceneKey.length >= 6
-          ? sceneLib.scenes.find((s) => {
-              const sk = normalizeSceneDedupKey(s.preview.name);
-              return sk.length >= 6 && (sceneKey.includes(sk) || sk.includes(sceneKey));
-            })
-          : undefined;
-
-      if (matchedMovie) {
-        if (seenMetaIds.has(matchedMovie.preview.id)) continue;
-        seenMetaIds.add(matchedMovie.preview.id);
-        metas.push({
-          ...matchedMovie.preview,
-          type: 'movie',
-          posterShape: 'poster',
-        });
-      } else if (matchedScene) {
-        if (seenMetaIds.has(matchedScene.preview.id)) continue;
-        seenMetaIds.add(matchedScene.preview.id);
-        metas.push({
-          ...matchedScene.preview,
-          type: 'series',
-          posterShape: 'landscape',
-        });
+    for (const entry of localResults) {
+      if (entry.preview) {
+        if (seenMetaIds.has(entry.preview.id)) continue;
+        seenMetaIds.add(entry.preview.id);
+        metas.push(entry.preview);
       } else {
-        const tbId = `tb:${item.protocol}:${item.id}`;
-        if (seenMetaIds.has(tbId)) continue;
-        seenMetaIds.add(tbId);
-        const info = parseReleaseInfo(item.name);
-        const protoLabel = item.protocol === 'usenet' ? 'Usenet' : 'Torrent';
+        if (seenMetaIds.has(entry.tbKey)) continue;
+        seenMetaIds.add(entry.tbKey);
+        const displayTitle = cleanCloudDisplayTitle(entry.item.name);
+        const info = parseReleaseInfo(entry.item.name);
+        const protoLabel = entry.item.protocol === 'usenet' ? 'Usenet' : 'Torrent';
         metas.push({
-          id: tbId,
+          id: entry.tbKey,
           type: 'series',
           name: displayTitle.slice(0, 90),
           posterShape: 'landscape',
-          description: `☁️ TorBox Cloud (${protoLabel}) · ${info.resolution} · ${formatBytes(item.sizeBytes)}\n${item.name}`,
+          description: `☁️ TorBox Cloud (${protoLabel}) · ${info.resolution} · ${formatBytes(entry.item.sizeBytes)}\n${displayTitle}`,
           genres: ['TorBox Cloud', protoLabel, info.resolution],
         });
       }
     }
 
-    const start = extra.skip;
-    return { metas: metas.slice(start, start + HUB_PAGE_SIZE) };
+    return { metas };
   }
 
   if (isSceneType && catalogId === 'user-my-list') {
