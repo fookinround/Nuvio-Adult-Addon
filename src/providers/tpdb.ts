@@ -236,6 +236,25 @@ export class TpdbClient {
     return (data.data || []).map((item) => normalizeMediaItem(item, 'scene'));
   }
 
+  /**
+   * Uses ThePornDB's server-side release filename parser (`/scenes?parse=...`)
+   * to resolve exact scene metadata & artwork from torrent/Usenet filenames.
+   */
+  async parseScene(rawFilename: string): Promise<NormalizedMediaItem | null> {
+    const cleaned = rawFilename.trim();
+    if (cleaned.length < 4) return null;
+    try {
+      const data = await this.request<{ data?: TpdbSceneRaw[] }>('/scenes', {
+        parse: cleaned,
+        limit: 3,
+      });
+      const first = (data.data || []).find((item) => Boolean(item.poster || item.background));
+      return first ? normalizeMediaItem(first, 'scene') : null;
+    } catch {
+      return null;
+    }
+  }
+
   async getScene(id: string): Promise<NormalizedMediaItem | null> {
     try {
       const data = await this.request<{ data?: TpdbSceneRaw }>(`/scenes/${encodeURIComponent(id)}`);

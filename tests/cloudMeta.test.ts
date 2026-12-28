@@ -195,4 +195,38 @@ describe('cloudMeta metadata enrichment', () => {
       'https://cdn.stash.test/lacey.jpg'
     );
   });
+
+  it('uses ThePornDB /scenes?parse= server-side filename parser for exact matches', async () => {
+    const cfg = resolveConfig({ TPDB_API_KEY: 'tpdb-key' }, {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'tpdb-agata-1',
+              title: '47 Year Old MILF Agata',
+              date: '2026-03-04',
+              poster: 'https://cdn.tpdb.test/agata.jpg',
+              site: { id: 'mnl', name: 'Mature NL' },
+              performers: [{ id: 'p-a', name: 'Agata', gender: 'FEMALE' }],
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+
+    const item: TorBoxCloudItem = {
+      id: 179909197,
+      protocol: 'torrent',
+      name: 'MatureNL - Agata (04 03 2026)',
+      sizeBytes: 1.5e9,
+    };
+
+    const resolved = await resolveCloudItemRemote(cfg, item);
+    expect(resolved.resolvedFrom).toBe('tpdb');
+    expect(resolved.preview?.poster).toBe('https://cdn.tpdb.test/agata.jpg');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][0].toString()).toContain('parse=');
+  });
 });

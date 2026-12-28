@@ -510,20 +510,43 @@ export async function resolveCloudItemRemote(
   const stash = new StashDbClient(config.stashdbUrl, config.stashdbApiKey);
   const tpdb = new TpdbClient(config.tpdbBaseUrl, config.tpdbApiKey);
 
-  // Build focused query variants: "Studio Performer", "Performer", "Clean title", "Studio Date"
+  // 0. Highest-accuracy path: ThePornDB's server-side filename parser (/scenes?parse=...)
+  if (tpdb.isConfigured && !parsed.likelyMovie) {
+    const rawTrim = parsed.decoded.replace(/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, '').replace(/\[$/, '').trim();
+    const parseCandidates = [rawTrim];
+    const dotted = rawTrim.replace(/\s+/g, '.');
+    if (dotted !== rawTrim && !rawTrim.includes(' - ')) {
+      parseCandidates.push(dotted);
+    }
+    for (const pc of parseCandidates) {
+      const hit = await tpdb.parseScene(pc);
+      if (hit && (hit.poster || hit.background)) {
+        return {
+          preview: { ...mediaItemToMetaPreview(hit), type: 'series', posterShape: 'landscape' },
+          cast: hit.performers.map((p) => p.name),
+          director: hit.site?.name ? [hit.site.name] : undefined,
+          releaseDate: hit.date,
+          resolvedFrom: 'tpdb',
+          updatedAt: now,
+        };
+      }
+    }
+  }
+
+  // Build focused performer-first query variants (StashDB text search does not index studio names inside titles)
   const queries: string[] = [];
   const pushQ = (q?: string) => {
     const t = (q || '').replace(/\s+/g, ' ').trim();
     if (t.length >= 3 && !queries.includes(t)) queries.push(t);
   };
-  if (parsed.studio && parsed.performer) pushQ(`${parsed.studio} ${parsed.performer}`);
   if (parsed.performer) pushQ(parsed.performer);
-  if (parsed.studio && parsed.cleanQuery) {
-    pushQ(`${parsed.studio} ${parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ')}`);
-  }
   pushQ(parsed.cleanQuery);
   const first2 = parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ');
   if (first2.length >= 4) pushQ(first2);
+  if (parsed.studio && parsed.performer) pushQ(`${parsed.studio} ${parsed.performer}`);
+  if (parsed.studio && parsed.cleanQuery) {
+    pushQ(`${parsed.studio} ${parsed.cleanQuery.split(/\s+/).slice(0, 2).join(' ')}`);
+  }
 
   const releaseCompactStudio = compactStudio(parsed.studio);
 
@@ -561,7 +584,7 @@ export async function resolveCloudItemRemote(
   // Explicit DVD/movie releases try TPDB movies first
   if (parsed.likelyMovie && tpdb.isConfigured) {
     for (const q of queries.slice(0, 2)) {
-      const hits = await tpdb.listMovies({ q, perPage: 8 }).catch(() => []);
+      const hits = await tpdb.listMovies({ q, perPage: 10 }).catch(() => []);
       const match = pickBest(hits);
       if (match) {
         return {
@@ -576,10 +599,11 @@ export async function resolveCloudItemRemote(
     }
   }
 
-  // Scene search: try StashDB first
+  // Scene search: StashDB performer-first with perPage=25 (sort by DATE when release date is known)
   if (stash.isConfigured) {
-    for (const q of queries.slice(0, 3)) {
-      const hits = await stash.listScenes({ q, perPage: 10 }).catch(() => []);
+    const sortMode = parsed.date ? 'DATE' : 'TRENDING';
+    for (const q of queries.slice(0, 2)) {
+      const hits = await stash.listScenes({ q, perPage: 25, sort: sortMode }).catch(() => []);
       const match = pickBest(hits);
       if (match) {
         return {
@@ -594,10 +618,10 @@ export async function resolveCloudItemRemote(
     }
   }
 
-  // Scene search fallback: try ThePornDB scenes (covers Mature4K, MatureNL, GrandMams, etc.)
+  // Scene search fallback: ThePornDB scenes with perPage=25
   if (tpdb.isConfigured) {
-    for (const q of queries.slice(0, 3)) {
-      const hits = await tpdb.listScenes({ q, perPage: 10 }).catch(() => []);
+    for (const q of queries.slice(0, 2)) {
+      const hits = await tpdb.listScenes({ q, perPage: 25 }).catch(() => []);
       const match = pickBest(hits);
       if (match) {
         return {
